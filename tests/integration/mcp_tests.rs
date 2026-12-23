@@ -1,0 +1,302 @@
+//! Интеграционные тесты для MCP-инструментов через ProcessHandlers.
+//! Тестируем инструменты так, как они вызываются через JSON-RPC (tools/call).
+
+use serde_json::{json, Value};
+
+use crate::db::DatabasePool;
+use crate::handlers::process::ProcessHandlers;
+use crate::handlers::AppState;
+
+fn make_test_state() -> AppState {
+    let conn = rusqlite::Connection::open(":memory:").expect("failed to open in-memory db");
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS projects (
+             id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
+             skills_dir TEXT, methodology_file TEXT,
+             lifecycle_stage TEXT DEFAULT 'strategy_alignment',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS diagrams (
+             id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL,
+             type TEXT NOT NULL, bpmn_xml TEXT, idef0_json TEXT,
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             FOREIGN KEY (project_id) REFERENCES projects(id)
+         );
+         CREATE TABLE IF NOT EXISTS elements (
+             id TEXT PRIMARY KEY, diagram_id TEXT NOT NULL, element_type TEXT NOT NULL,
+             name TEXT, x REAL NOT NULL DEFAULT 0, y REAL NOT NULL DEFAULT 0,
+             width REAL NOT NULL DEFAULT 100, height REAL NOT NULL DEFAULT 60,
+             parent_id TEXT, properties TEXT,
+             FOREIGN KEY (diagram_id) REFERENCES diagrams(id)
+         );
+         CREATE TABLE IF NOT EXISTS flows (
+             id TEXT PRIMARY KEY, diagram_id TEXT NOT NULL, source_id TEXT NOT NULL,
+             target_id TEXT NOT NULL, flow_type TEXT NOT NULL,
+             condition_expression TEXT, waypoints TEXT,
+             FOREIGN KEY (diagram_id) REFERENCES diagrams(id)
+         );
+         CREATE TABLE IF NOT EXISTS analysis_reports (
+             id TEXT PRIMARY KEY, diagram_id TEXT NOT NULL, created_at TEXT NOT NULL,
+             bottlenecks TEXT, questions TEXT, suggestions TEXT, metrics TEXT,
+             FOREIGN KEY (diagram_id) REFERENCES diagrams(id)
+         );
+         CREATE TABLE IF NOT EXISTS process_metrics (
+             id TEXT PRIMARY KEY, process_id TEXT NOT NULL, axis TEXT NOT NULL,
+             value REAL NOT NULL, measured_at TEXT NOT NULL,
+             FOREIGN KEY (process_id) REFERENCES projects(id)
+         );",
+    )
+    .expect("failed to create tables");
+
+    AppState {
+        db: std::sync::Arc::new(std::sync::Mutex::new(conn)),
+    }
+}
+
+/// Вызов инструмента через JSON-RPC формат (como tools/call)
+async fn call_tool(state: &AppState, tool_name: &str, arguments: Value) -> Value {
+    ProcessHandlers::dispatch(state, tool_name, arguments).await
+}
+
+#[tokio::test]
+async fn test_integration_create_and_validate() {
+    let state = make_test_state();
+
+    // Create process
+    let result = call_tool(&state, "process.create", json!({
+        "name": "Integration Process"
+    }))
+    .await;
+
+    let diagram_id = result.get("diagramId").and_then(|v| v.as_str()).unwrap().to_string();
+    assert!(!diagram_id.is_empty());
+
+    // Validate
+    let validation = call_tool(&state, "process.validate", json!({
+        "diagramId": diagram_id,
+        "severity": "all"
+    }))
+    .await;
+
+    assert!(validation.get("valid").and_then(|v| v.as_bool()).unwrap_or(false));
+}
+
+#[tokio::test]
+async fn test_integration_add_element_and_connect() {
+    let state = make_test_state();
+
+    let create = call_tool(&state, "process.create", json!({
+        "name": "Connect Test"
+    }))
+    .await;
+    let diagram_id = create.get("diagramId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let start = call_tool(&state, "process.add_element", json!({
+        "diagramId": diagram_id,
+        "elementType": "startEvent",
+        "name": "Start",
+        "x": 100.0,
+        "y": 100.0
+    }))
+    .await;
+    let start_id = start.get("elementId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let task = call_tool(&state, "process.add_element", json!({
+        "diagramId": diagram_id,
+        "elementType": "task",
+        "name": "Task",
+        "x": 300.0,
+        "y": 100.0
+    }))
+    .await;
+    let task_id = task.get("elementId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let flow = call_tool(&state, "process.connect", json!({
+        "diagramId": diagram_id,
+        "sourceId": start_id,
+        "targetId": task_id,
+        "flowType": "sequenceFlow"
+    }))
+    .await;
+    assert!(!flow.get("flowId").and_then(|v| v.as_str()).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_integration_get_diagram() {
+    let state = make_test_state();
+
+    let create = call_tool(&state, "process.create", json!({
+        "name": "Get Diagram Test"
+    }))
+    .await;
+    let diagram_id = create.get("diagramId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let diagram = call_tool(&state, "process.get_diagram", json!({
+        "diagramId": diagram_id
+    }))
+    .await;
+
+    assert!(diagram.get("elements").is_some());
+    assert!(diagram.get("flows").is_some());
+}
+
+#[tokio::test]
+async fn test_integration_analyze() {
+    let state = make_test_state();
+
+    let create = call_tool(&state, "process.create", json!({
+        "name": "Analyze Test"
+    }))
+    .await;
+    let diagram_id = create.get("diagramId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let analysis = call_tool(&state, "process.analyze", json!({
+        "diagramId": diagram_id,
+        "depth": "basic"
+    }))
+    .await;
+
+    assert!(analysis.get("bottlenecks").is_some());
+    assert!(analysis.get("questions").is_some());
+    assert!(analysis.get("suggestions").is_some());
+    assert!(analysis.get("reportId").is_some());
+}
+
+#[tokio::test]
+async fn test_integration_delete_element() {
+    let state = make_test_state();
+
+    let create = call_tool(&state, "process.create", json!({
+        "name": "Delete Test"
+    }))
+    .await;
+    let diagram_id = create.get("diagramId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let elem = call_tool(&state, "process.add_element", json!({
+        "diagramId": diagram_id,
+        "elementType": "task",
+        "name": "ToDelete",
+        "x": 100.0,
+        "y": 100.0
+    }))
+    .await;
+    let elem_id = elem.get("elementId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let del = call_tool(&state, "process.delete_element", json!({
+        "diagramId": diagram_id,
+        "elementId": elem_id
+    }))
+    .await;
+    assert!(del.get("success").and_then(|v| v.as_bool()).unwrap_or(false));
+}
+
+#[tokio::test]
+async fn test_integration_update_element() {
+    let state = make_test_state();
+
+    let create = call_tool(&state, "process.create", json!({
+        "name": "Update Test"
+    }))
+    .await;
+    let diagram_id = create.get("diagramId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let elem = call_tool(&state, "process.add_element", json!({
+        "diagramId": diagram_id,
+        "elementType": "task",
+        "name": "Old Name",
+        "x": 100.0,
+        "y": 100.0
+    }))
+    .await;
+    let elem_id = elem.get("elementId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let upd = call_tool(&state, "process.update_element", json!({
+        "diagramId": diagram_id,
+        "elementId": elem_id,
+        "patch": { "name": "New Name" }
+    }))
+    .await;
+    assert!(upd.get("success").and_then(|v| v.as_bool()).unwrap_or(false));
+}
+
+#[tokio::test]
+async fn test_integration_clone_element() {
+    let state = make_test_state();
+
+    let create = call_tool(&state, "process.create", json!({
+        "name": "Clone Test"
+    }))
+    .await;
+    let diagram_id = create.get("diagramId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let orig = call_tool(&state, "process.add_element", json!({
+        "diagramId": diagram_id,
+        "elementType": "task",
+        "name": "Original",
+        "x": 100.0,
+        "y": 100.0
+    }))
+    .await;
+    let orig_id = orig.get("elementId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let clone = call_tool(&state, "process.clone_element", json!({
+        "diagramId": diagram_id,
+        "sourceId": orig_id,
+        "name": "Clone",
+        "x": 500.0,
+        "y": 500.0
+    }))
+    .await;
+    let clone_id = clone.get("elementId").and_then(|v| v.as_str()).unwrap().to_string();
+    assert_ne!(orig_id, clone_id);
+}
+
+#[tokio::test]
+async fn test_integration_import_export_xml() {
+    let state = make_test_state();
+
+    let import = call_tool(&state, "process.import_xml", json!({
+        "xml": r#"<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             id="Definitions_test" targetNamespace="http://test">
+  <process id="p1" name="Test" isExecutable="false">
+    <startEvent id="s1" name="Start" />
+    <endEvent id="e1" name="End" />
+  </process>
+</definitions>"#
+    }))
+    .await;
+
+    let diagram_id = import.get("diagramId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let export = call_tool(&state, "process.export_xml", json!({
+        "diagramId": diagram_id
+    }))
+    .await;
+
+    let xml = export.get("xml").and_then(|v| v.as_str()).unwrap();
+    assert!(xml.contains("definitions"));
+}
+
+#[tokio::test]
+async fn test_integration_open_by_id() {
+    let state = make_test_state();
+
+    let create = call_tool(&state, "process.create", json!({
+        "name": "Open Test"
+    }))
+    .await;
+    let diagram_id = create.get("diagramId").and_then(|v| v.as_str()).unwrap().to_string();
+
+    let opened = call_tool(&state, "process.open", json!({
+        "diagramId": diagram_id
+    }))
+    .await;
+
+    assert_eq!(
+        opened.get("diagramId").and_then(|v| v.as_str()).unwrap(),
+        &diagram_id
+    );
+}

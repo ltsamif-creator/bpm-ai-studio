@@ -1,0 +1,341 @@
+use crate::handlers::AppState;
+use crate::handlers::process::ProcessHandlers;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tracing::{debug, info};
+
+const PROTOCOL_VERSION: &str = "2025-03-26";
+const SERVER_NAME: &str = "bpm-ai-studio";
+const SERVER_VERSION: &str = "0.1.0";
+
+/// MCP инструменты, доступные агентам
+fn mcp_tools() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            name: "process.create",
+            description: "Создаёт новый пустой BPMN 2.0 процесс (диаграмму).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Название процесса" },
+                    "bpmn_xml": { "type": "string", "description": "Опциональный существующий BPMN 2.0 XML для импорта" }
+                },
+                "required": []
+            }),
+        },
+        ToolDefinition {
+            name: "process.open",
+            description: "Открывает существующую диаграмму по diagramId или по пути к файлу (filePath).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string", "description": "Идентификатор диаграммы" },
+                    "filePath": { "type": "string", "description": "Путь к файлу проекта (альтернатива diagramId)" }
+                },
+                "required": []
+            }),
+        },
+        ToolDefinition {
+            name: "process.save",
+            description: "Сохраняет диаграмму в файл (локально).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" },
+                    "filePath": { "type": "string", "description": "Путь к файлу для сохранения" }
+                },
+                "required": ["diagramId"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.export_xml",
+            description: "Экспортирует текущую диаграмму в BPMN 2.0 XML строку.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" }
+                },
+                "required": ["diagramId"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.import_xml",
+            description: "Импортирует BPMN 2.0 XML в новую диаграмму.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "xml": { "type": "string", "description": "BPMN 2.0 XML строка" }
+                },
+                "required": ["xml"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.add_element",
+            description: "Добавляет один элемент на холст (в диаграмму).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" },
+                    "elementType": {
+                        "type": "string",
+                        "description": "Тип элемента BPMN 2.0",
+                        "enum": ["startEvent", "endEvent", "task", "serviceTask", "userTask", "scriptTask", "gateway", "exclusiveGateway", "parallelGateway", "inclusiveGateway", "intermediateEvent", "boundaryEvent", "subprocess", "callActivity", "pool", "lane", "annotation", "group"]
+                    },
+                    "name": { "type": "string", "description": "Название элемента" },
+                    "x": { "type": "number", "description": "Координата X" },
+                    "y": { "type": "number", "description": "Координата Y" },
+                    "width": { "type": "number", "description": "Ширина элемента (по умолчанию 100)" },
+                    "height": { "type": "number", "description": "Высота элемента (по умолчанию 60)" },
+                    "parentId": { "type": "string", "description": "ID родительского элемента (для subprocess, lane)" },
+                    "properties": { "type": "object", "description": "BPMN-специфичные атрибуты (conditionExpression, taskType, role и т.д.)" }
+                },
+                "required": ["diagramId", "elementType", "x", "y"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.connect",
+            description: "Соединяет два элемента последовательным потоком (sequenceFlow).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" },
+                    "sourceId": { "type": "string" },
+                    "targetId": { "type": "string" },
+                    "flowType": { "type": "string", "enum": ["sequenceFlow", "messageFlow"], "description": "Тип потока (по умолчанию sequenceFlow)" },
+                    "conditionExpression": { "type": "string", "description": "Условие перехода (для exclusiveGateway)" },
+                    "waypoints": {
+                        "type": "array",
+                        "description": "Точки изгиба линии",
+                        "items": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } } }
+                    }
+                },
+                "required": ["diagramId", "sourceId", "targetId"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.update_element",
+            description: "Частичное обновление свойств элемента.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" },
+                    "elementId": { "type": "string" },
+                    "patch": {
+                        "type": "object",
+                        "description": "Поля для обновления: name, x, y, width, height, properties"
+                    }
+                },
+                "required": ["diagramId", "elementId", "patch"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.delete_element",
+            description: "Удаляет элемент и все связанные с ним потоки.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" },
+                    "elementId": { "type": "string" }
+                },
+                "required": ["diagramId", "elementId"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.clone_element",
+            description: "Клонирует элемент с возможностью смещения позиции.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" },
+                    "sourceId": { "type": "string" },
+                    "name": { "type": "string", "description": "Новое имя клона (опционально)" },
+                    "x": { "type": "number", "description": "Координата X клона (по умолчанию source.x + 20)" },
+                    "y": { "type": "number", "description": "Координата Y клона (по умолчанию source.y + 20)" },
+                    "deep": { "type": "boolean", "description": "Глубокое клонирование (включая вложенные элементы)" }
+                },
+                "required": ["diagramId", "sourceId"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.get_diagram",
+            description: "Возвращает полную модель диаграммы (элементы, потоки, пулы, дорожки).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" }
+                },
+                "required": ["diagramId"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.validate",
+            description: "Статическая проверка корректности BPMN-диаграммы.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" },
+                    "severity": { "type": "string", "enum": ["error", "warning", "all"], "description": "Уровень проверки (по умолчанию all)" }
+                },
+                "required": ["diagramId"]
+            }),
+        },
+        ToolDefinition {
+            name: "process.analyze",
+            description: "ИИ-анализ диаграммы: узкие места, уточняющие вопросы, предложения по улучшению (по методологии BPM CBOK).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string" },
+                    "depth": { "type": "string", "enum": ["basic", "full"], "description": "Глубина анализа (по умолчанию basic)" }
+                },
+                "required": ["diagramId"]
+            }),
+        },
+        ToolDefinition {
+            name: "system.status",
+            description: "Возвращает статус приложения, версию и список открытых диаграмм.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+    ]
+}
+
+struct ToolDefinition {
+    name: &'static str,
+    description: &'static str,
+    input_schema: Value,
+}
+
+pub struct McpServer {
+    state: Arc<AppState>,
+}
+
+impl McpServer {
+    pub fn new(state: Arc<AppState>) -> Self {
+        Self { state }
+    }
+
+    pub async fn handle_request(&self, request: Value) -> Value {
+        let jsonrpc = request.get("jsonrpc").and_then(|v| v.as_str()).unwrap_or("2.0");
+        let id = request.get("id").cloned();
+
+        let method = match request.get("method").and_then(|v| v.as_str()) {
+            Some(m) => m.to_string(),
+            None => return self.error_response(id, -32600, "Invalid Request", None),
+        };
+
+        let params = request.get("params").cloned().unwrap_or(json!({}));
+
+        let result: Result<Value, Value> = match method.as_str() {
+            "initialize" => self.handle_initialize(params),
+            "initialized" => {
+                // уведомление, не требует ответа
+                return json!({});
+            }
+            "tools/list" => self.handle_tools_list(),
+            "tools/call" => self.handle_tools_call(params).await,
+            _ => Err(self.make_error(-32601, "Method not found")),
+        };
+
+        match result {
+            Ok(res) => json!({
+                "jsonrpc": jsonrpc,
+                "id": id,
+                "result": res
+            }),
+            Err(err) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": err
+            }),
+        }
+    }
+
+    fn handle_initialize(&self, _params: Value) -> Result<Value, Value> {
+        info!("MCP initialize called");
+        Ok(json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {
+                "tools": {}
+            },
+            "serverInfo": {
+                "name": SERVER_NAME,
+                "version": SERVER_VERSION
+            }
+        }))
+    }
+
+    fn handle_tools_list(&self) -> Result<Value, Value> {
+        let tools: Vec<Value> = mcp_tools().iter().map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "inputSchema": t.input_schema
+            })
+        }).collect();
+        Ok(json!({ "tools": tools }))
+    }
+
+    async fn handle_tools_call(&self, params: Value) -> Result<Value, Value> {
+        let tool_name = params.get("name")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| self.make_error(-32602, "Missing 'name' parameter"))?;
+
+        let arguments = params.get("arguments")
+            .cloned()
+            .unwrap_or(json!({}));
+
+        debug!("MCP tool call: {} with args: {:?}", tool_name, arguments);
+
+        match tool_name {
+            "process.create" => ProcessHandlers::create(&self.state, arguments).await,
+            "process.open" => ProcessHandlers::open(&self.state, arguments).await,
+            "process.save" => ProcessHandlers::save(&self.state, arguments).await,
+            "process.export_xml" => ProcessHandlers::export_xml(&self.state, arguments).await,
+            "process.import_xml" => ProcessHandlers::import_xml(&self.state, arguments).await,
+            "process.add_element" => ProcessHandlers::add_element(&self.state, arguments).await,
+            "process.connect" => ProcessHandlers::connect(&self.state, arguments).await,
+            "process.update_element" => ProcessHandlers::update_element(&self.state, arguments).await,
+            "process.delete_element" => ProcessHandlers::delete_element(&self.state, arguments).await,
+            "process.clone_element" => ProcessHandlers::clone_element(&self.state, arguments).await,
+            "process.get_diagram" => ProcessHandlers::get_diagram(&self.state, arguments).await,
+            "process.validate" => ProcessHandlers::validate(&self.state, arguments).await,
+            "process.analyze" => ProcessHandlers::analyze(&self.state, arguments).await,
+            "system.status" => Ok(self.handle_system_status()),
+            _ => Err(self.make_error(-32602, &format!("Unknown tool: {}", tool_name))),
+        }
+    }
+
+    fn handle_system_status(&self) -> Value {
+        json!({
+            "name": SERVER_NAME,
+            "version": SERVER_VERSION,
+            "protocolVersion": PROTOCOL_VERSION,
+            "status": "running",
+            "transport": "streamable-http",
+            "host": "127.0.0.1",
+            "port": 3100
+        })
+    }
+
+    fn error_response(&self, id: Option<Value>, code: i32, message: &str, data: Option<Value>) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": code,
+                "message": message,
+                "data": data
+            }
+        })
+    }
+
+    fn make_error(&self, code: i32, message: &str) -> Value {
+        json!({
+            "code": code,
+            "message": message
+        })
+    }
+}

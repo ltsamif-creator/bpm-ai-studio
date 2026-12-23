@@ -1,0 +1,25 @@
+[package]
+name = "bpm-ai-studio"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tauri = { version = "2" }
+axum = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+rusqlite = { version = "0.31", features = ["bundled"] }
+quick-xml = "0.31"
+thiserror = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[build-dependencies]
+
+[features]
+default = []
+# в будущем можно добавить "tauri/api-all" и т.д.

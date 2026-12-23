@@ -1,0 +1,30 @@
+# Build artifacts
+target/
+*.rs.bak
+
+# Database
+*.db
+*.db-shm
+*.db-wal
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/
+target/
+
+# Temporary
+*.tmp
+*.temp
