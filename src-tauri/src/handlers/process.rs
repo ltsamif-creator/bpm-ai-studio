@@ -1066,19 +1066,19 @@ impl ProcessHandlers {
     /// Диспетчер вызовов MCP-инструментов (для интеграционных тестов и внешних вызовов)
     pub async fn dispatch(state: &AppState, tool_name: &str, arguments: Value) -> Value {
         match tool_name {
-            "process.create" => Self::create(state, arguments).await,
-            "process.open" => Self::open(state, arguments).await,
-            "process.save" => Self::save(state, arguments).await,
-            "process.export_xml" => Self::export_xml(state, arguments).await,
-            "process.import_xml" => Self::import_xml(state, arguments).await,
-            "process.add_element" => Self::add_element(state, arguments).await,
-            "process.connect" => Self::connect(state, arguments).await,
-            "process.update_element" => Self::update_element(state, arguments).await,
-            "process.delete_element" => Self::delete_element(state, arguments).await,
-            "process.clone_element" => Self::clone_element(state, arguments).await,
-            "process.get_diagram" => Self::get_diagram(state, arguments).await,
-            "process.validate" => Self::validate(state, arguments).await,
-            "process.analyze" => Self::analyze(state, arguments).await,
+            "process.create" => Self::create(state, arguments).await.unwrap_or_else(|e| e),
+            "process.open" => Self::open(state, arguments).await.unwrap_or_else(|e| e),
+            "process.save" => Self::save(state, arguments).await.unwrap_or_else(|e| e),
+            "process.export_xml" => Self::export_xml(state, arguments).await.unwrap_or_else(|e| e),
+            "process.import_xml" => Self::import_xml(state, arguments).await.unwrap_or_else(|e| e),
+            "process.add_element" => Self::add_element(state, arguments).await.unwrap_or_else(|e| e),
+            "process.connect" => Self::connect(state, arguments).await.unwrap_or_else(|e| e),
+            "process.update_element" => Self::update_element(state, arguments).await.unwrap_or_else(|e| e),
+            "process.delete_element" => Self::delete_element(state, arguments).await.unwrap_or_else(|e| e),
+            "process.clone_element" => Self::clone_element(state, arguments).await.unwrap_or_else(|e| e),
+            "process.get_diagram" => Self::get_diagram(state, arguments).await.unwrap_or_else(|e| e),
+            "process.validate" => Self::validate(state, arguments).await.unwrap_or_else(|e| e),
+            "process.analyze" => Self::analyze(state, arguments).await.unwrap_or_else(|e| e),
             _ => json!({ "code": -32602, "message": format!("Unknown tool: {}", tool_name) }),
         }
     }

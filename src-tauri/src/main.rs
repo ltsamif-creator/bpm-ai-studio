@@ -25,11 +25,11 @@ async fn main() {
     let db_path = std::env::var("BPM_STUDIO_DB_PATH")
         .unwrap_or_else(|_| "bpm_ai_studio.db".to_string());
 
-    let pool = db::init_pool(&db_path).expect("failed to init database");
+    let pool = db::init_pool(&db_path).await.expect("failed to init database");
     db::run_migrations(&pool).expect("failed to run migrations");
 
     let app_state = Arc::new(AppState { db: pool });
-    let mcp_server = Arc::new(McpServer::new(app_state));
+    let mcp_server = McpServer::new(app_state);
 
     let app = Router::new()
         .route("/mcp", post(mcp_handler))
