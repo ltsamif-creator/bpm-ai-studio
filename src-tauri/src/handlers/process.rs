@@ -648,12 +648,12 @@ impl ProcessHandlers {
 
         // Пул и дорожки выгружаются как отдельные группы (по element_type)
         let pools: Vec<Value> = elements.iter()
-            .filter(|e| e.get("element_type").and_then(|v| v.as_str()) == Some("pool"))
+            .filter(|e| e.get("elementType").and_then(|v| v.as_str()) == Some("pool"))
             .cloned()
             .collect();
 
         let lanes: Vec<Value> = elements.iter()
-            .filter(|e| e.get("element_type").and_then(|v| v.as_str()) == Some("lane"))
+            .filter(|e| e.get("elementType").and_then(|v| v.as_str()) == Some("lane"))
             .cloned()
             .collect();
 
@@ -699,15 +699,15 @@ impl ProcessHandlers {
         let mut incoming: HashMap<String, usize> = HashMap::new();
         let mut outgoing: HashMap<String, usize> = HashMap::new();
         for f in &flows {
-            let src = f.get("source_id").and_then(|v| v.as_str()).unwrap_or("");
-            let tgt = f.get("target_id").and_then(|v| v.as_str()).unwrap_or("");
+            let src = f.get("sourceId").and_then(|v| v.as_str()).unwrap_or("");
+            let tgt = f.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
             *outgoing.entry(src.to_string()).or_insert(0) += 1;
             *incoming.entry(tgt.to_string()).or_insert(0) += 1;
         }
 
         // Правило 1: есть хотя бы один startEvent
         let has_start = elements.iter().any(|e| {
-            e.get("element_type").and_then(|v| v.as_str()) == Some("startEvent")
+            e.get("elementType").and_then(|v| v.as_str()) == Some("startEvent")
         });
         if !has_start {
             errors.push(json!({
@@ -720,7 +720,7 @@ impl ProcessHandlers {
 
         // Правило 2: есть хотя бы один endEvent
         let has_end = elements.iter().any(|e| {
-            e.get("element_type").and_then(|v| v.as_str()) == Some("endEvent")
+            e.get("elementType").and_then(|v| v.as_str()) == Some("endEvent")
         });
         if !has_end {
             errors.push(json!({
@@ -733,7 +733,7 @@ impl ProcessHandlers {
 
         // Правило 3: каждый gateway имеет хотя бы один входящий и один исходящий поток
         for e in &elements {
-            let etype = e.get("element_type").and_then(|v| v.as_str()).unwrap_or("");
+            let etype = e.get("elementType").and_then(|v| v.as_str()).unwrap_or("");
             if etype.contains("gateway") || etype == "gateway" {
                 let id = e.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let inc = *incoming.get(id).unwrap_or(&0);
@@ -751,7 +751,7 @@ impl ProcessHandlers {
 
         // Правило 4: нет изолированных элементов (кроме пулов и дорожек)
         for e in &elements {
-            let etype = e.get("element_type").and_then(|v| v.as_str()).unwrap_or("");
+            let etype = e.get("elementType").and_then(|v| v.as_str()).unwrap_or("");
             if etype == "pool" || etype == "lane" {
                 continue;
             }
@@ -771,7 +771,7 @@ impl ProcessHandlers {
         // Правило 5: предупреждение о циклах без выхода (упрощённо — элемент с только входящим потоком и без исходящего, который не endEvent)
         if severity == "warning" || severity == "all" {
             for e in &elements {
-                let etype = e.get("element_type").and_then(|v| v.as_str()).unwrap_or("");
+                let etype = e.get("elementType").and_then(|v| v.as_str()).unwrap_or("");
                 if etype == "endEvent" {
                     continue;
                 }
@@ -823,15 +823,15 @@ impl ProcessHandlers {
         let mut incoming: HashMap<String, usize> = HashMap::new();
         let mut outgoing: HashMap<String, usize> = HashMap::new();
         for f in &flows {
-            let src = f.get("source_id").and_then(|v| v.as_str()).unwrap_or("");
-            let tgt = f.get("target_id").and_then(|v| v.as_str()).unwrap_or("");
+            let src = f.get("sourceId").and_then(|v| v.as_str()).unwrap_or("");
+            let tgt = f.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
             *outgoing.entry(src.to_string()).or_insert(0) += 1;
             *incoming.entry(tgt.to_string()).or_insert(0) += 1;
         }
 
         // Узкие места: элементы с высокой степенью связности (>= 3 входящих) или задачи без роли
         for e in &elements {
-            let etype = e.get("element_type").and_then(|v| v.as_str()).unwrap_or("");
+            let etype = e.get("elementType").and_then(|v| v.as_str()).unwrap_or("");
             if etype == "pool" || etype == "lane" {
                 continue;
             }
@@ -874,14 +874,14 @@ impl ProcessHandlers {
 
         // Шлюз с conditionExpression, но переменная не объявлена
         for e in &elements {
-            let etype = e.get("element_type").and_then(|v| v.as_str()).unwrap_or("");
+            let etype = e.get("elementType").and_then(|v| v.as_str()).unwrap_or("");
             if etype.contains("gateway") || etype == "gateway" {
                 let id = e.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 // Ищем исходящие потоки с условиями
                 for f in &flows {
-                    let src = f.get("source_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let src = f.get("sourceId").and_then(|v| v.as_str()).unwrap_or("");
                     if src == id {
-                        let cond = f.get("condition_expression").and_then(|v| v.as_str());
+                        let cond = f.get("conditionExpression").and_then(|v| v.as_str());
                         if let Some(c) = cond {
                             if c.is_empty() {
                                 questions.push(json!({

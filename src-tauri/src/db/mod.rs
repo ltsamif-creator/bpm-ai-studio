@@ -59,6 +59,7 @@ pub fn run_migrations(pool: &DatabasePool) -> Result<(), rusqlite::Error> {
             height REAL NOT NULL DEFAULT 60,
             parent_id TEXT,
             properties TEXT,
+            updated_at TEXT,
             FOREIGN KEY (diagram_id) REFERENCES diagrams(id)
         );
 
