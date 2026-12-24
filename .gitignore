@@ -33,3 +33,6 @@ dist/
 # Temporary
 *.tmp
 *.temp
+
+# TypeScript build info
+*.tsbuildinfo
