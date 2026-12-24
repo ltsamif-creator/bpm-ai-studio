@@ -11,6 +11,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use bpm_ai_studio::mcp_server::McpServer;
 use bpm_ai_studio::handlers::AppState;
+use bpm_ai_studio::handlers::kb::KnowledgeHandlers;
 use bpm_ai_studio::db;
 
 #[tokio::main]
@@ -28,7 +29,14 @@ async fn main() {
     let pool = db::init_pool(&db_path).await.expect("failed to init database");
     db::run_migrations(&pool).expect("failed to run migrations");
 
-    let app_state = Arc::new(AppState { db: pool });
+    let kb_dir = std::env::var("BPM_KNOWLEDGE_DIR")
+        .unwrap_or_else(|_| "knowledge".to_string());
+    let kb_handlers = KnowledgeHandlers::new(&kb_dir);
+
+    let app_state = Arc::new(AppState {
+        db: pool,
+        kb: kb_handlers,
+    });
     let mcp_server = McpServer::new(app_state);
 
     let app = Router::new()

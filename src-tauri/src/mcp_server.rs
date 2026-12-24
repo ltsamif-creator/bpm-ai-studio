@@ -1,5 +1,6 @@
 use crate::handlers::AppState;
 use crate::handlers::process::ProcessHandlers;
+use crate::handlers::kb::KnowledgeHandlers;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tracing::{debug, info};
@@ -192,6 +193,18 @@ fn mcp_tools() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "knowledge_base.search",
+            description: "Поиск по статьям базы знаний BPM CBOK (методология, анализ, моделирование, принципы проектирования). Возвращает отрывки статей с оценкой релевантности.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Поисковый запрос (ключевые слова, теги, название статьи)" },
+                    "limit": { "type": "number", "description": "Максимальное количество результатов (по умолчанию 5)" }
+                },
+                "required": ["query"]
+            }),
+        },
+        ToolDefinition {
             name: "system.status",
             description: "Возвращает статус приложения, версию и список открытых диаграмм.",
             input_schema: json!({
@@ -303,6 +316,7 @@ impl McpServer {
             "process.get_diagram" => ProcessHandlers::get_diagram(&self.state, arguments).await,
             "process.validate" => ProcessHandlers::validate(&self.state, arguments).await,
             "process.analyze" => ProcessHandlers::analyze(&self.state, arguments).await,
+            "knowledge_base.search" => KnowledgeHandlers::search(&self.state.kb, arguments).await,
             "system.status" => Ok(self.handle_system_status()),
             _ => Err(self.make_error(-32602, &format!("Unknown tool: {}", tool_name))),
         }

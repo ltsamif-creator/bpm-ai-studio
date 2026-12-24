@@ -1,40 +1,64 @@
 # BPMN AI Studio
 
-Бесплатное десктоп-приложение для Windows, позволяющее бизнес-аналитикам проектировать, анализировать и оптимизировать бизнес-процессы совместно с ИИ-агентами.
+Free desktop application for Windows that enables business analysts to design, analyze, and optimize business processes together with AI agents.
 
-## Назначение
+## Philosophy
 
-BPM AI Studio объединяет визуальный редактор диаграмм (BPMN 2.0 и IDEF0) со встроенным MCP-сервером. Любой ИИ-агент может подключиться к серверу и помогать аналитику создавать модели, задавать уточняющие вопросы, находить узкие места и экспортировать готовые BPMN-файлы.
+**Business analysis used to be painfully slow.**
 
-## Поддерживаемые нотации
+Before AI, a business analyst had to:
+- Conduct dozens of interviews and surveys over weeks
+- Build process diagrams by hand, box after box, arrow after arrow
+- Constantly verify that every diagram fits into the overall process landscape
+- Ensure every "thread" (flow) stays within its boundaries or is properly denoted
+- Manually transcribe information gathered from the field into BPMN notation
 
-- **BPMN 2.0** — процессная карта, задачи, события, шлюзы, потоки, роли, переменные.
-- **IDEF0** (современная) — функциональная декомпозиция A0, A1, A2 … с входами, выходами, механизмами и управлением.
+This was not analysis. This was transcription. This was bureaucracy.
 
-## Целевая аудитория
+**In the era of AI, available to absolutely everyone, doing all of this by hand is a sin (кощунство).**
 
-Бизнес-аналитики, работающие с ИИ-технологиями. Приложение бесплатно, с открытым исходным кодом, доступно всему миру.
+AI should not replace the analyst. AI should remove the drudgery — the manual drawing, the manual validation, the manual copying — so the analyst can do what actually creates value: **improving processes, improving organizations, improving the world.**
 
-## Основные принципы
+Business analysis is not about drawing boxes. It is about understanding how work flows, where it gets stuck, where value is lost, and how to make it better. BPMN AI Studio gives you the tools to skip the mechanical part and get straight to improvement.
 
-- **Локальность:** данные хранятся на компьютере пользователя; выход в сеть только по желанию (облачная LLM).
-- **Агностичность к LLM:** пользователь подключает свою локальную или облачную модель.
-- **Абстракция для всех:** диаграмма понятна не только аналитику, но и заказчику.
-- **Агент спрашивает, а не угадывает:** ИИ формирует уточняющие вопросы о пропущенных переменных, ролях, узких местах.
+## What BPMN AI Studio does
 
-## Быстрый старт
+- **Visual BPMN 2.0 and IDEF0 editor** — drag-and-drop process modeling on a canvas
+- **Built-in MCP server** — connect any AI agent (Claude, Cursor, OpenCode, your own) to create diagrams, ask clarifying questions, find bottlenecks, and export BPMN 2.0 XML — all through a local JSON-RPC 2.0 interface on `127.0.0.1:3100`
+- **Static validation** — checks for missing start/end events, isolated elements, gateways without flows, and dead-end cycles
+- **Process analysis (BPM CBOK)** — identifies bottlenecks, generates clarifying questions for the analyst, and suggests improvements based on the 18 design principles from BPM CBOK Chapter 6
+- **BPMN 2.0 XML export/import** — standards-compliant process files, no Camunda Engine required
+- **Local-first** — your data stays on your computer. No cloud LLM required unless you explicitly choose one.
 
-1. Скачать инсталятор с GitHub Releases.
-2. Установить на Windows.
-3. При первом запуске указать директорию с правилами и скилами для агента.
-4. Подключить своего ИИ-агента к встроенному MCP-серверу.
-5. Создать проект, нарисовать или сгенерировать диаграмму, запустить анализ, экспортировать BPMN 2.0 XML.
+## Supported notations
 
-## Лицензия
+- **BPMN 2.0** — process maps, tasks, events, gateways, flows, roles, variables
+- **IDEF0** (modern) — functional decomposition A0, A1, A2 … with inputs, outputs, mechanisms, and controls (ICOM)
 
-MIT / Apache 2.0 (планируется).
+## Target audience
 
-## Документация
+Business analysts working with AI technologies. The application is free, open source, and available worldwide.
 
-- `AGENTS.md` — технический манифест для разработчиков и ИИ-агентов, пишущих код продукта.
-- `PROJECT_PLAN.md` — дорожная карта и этапы разработки.
+## Core principles
+
+- **Local-first:** data is stored on the user's computer; network access only by choice (cloud LLM)
+- **LLM-agnostic:** the user connects their own local or cloud model
+- **Abstraction for everyone:** the diagram is understandable not only to the analyst, but also to the customer
+- **The agent asks, not guesses:** the AI forms clarifying questions about missing variables, roles, and bottlenecks
+
+## Quick start
+
+1. Download the installer from GitHub Releases.
+2. Install on Windows.
+3. On first launch, specify the directory with rules and skills for the agent.
+4. Connect your AI agent to the built-in MCP server.
+5. Create a project, draw or generate a diagram, run analysis, export BPMN 2.0 XML.
+
+## License
+
+MIT / Apache 2.0 (planned).
+
+## Documentation
+
+- `AGENTS.md` — technical manifesto for developers and AI agents writing code for the product.
+- `PROJECT_PLAN.md` — development roadmap and milestones.

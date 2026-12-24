@@ -5,10 +5,14 @@ import Canvas from './components/Canvas';
 import Toolbar from './components/Toolbar';
 import PropertiesPanel from './components/PropertiesPanel';
 import StatusBar from './components/StatusBar';
+import KnowledgePanel from './components/KnowledgePanel';
+
+type ViewMode = 'canvas' | 'knowledge';
 
 export default function App() {
   const [isConnected, setIsConnected] = useState(false);
   const [isChecking, setIsChecking] = useState(true);
+  const [viewMode, setViewMode] = useState<ViewMode>('canvas');
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const {
     diagramId,
@@ -259,38 +263,50 @@ export default function App() {
           >
             Экспорт XML
           </button>
+          <button
+            onClick={() => setViewMode('knowledge')}
+            className={`btn btn-secondary ${viewMode === 'knowledge' ? 'btn-active' : ''}`}
+          >
+            База знаний
+          </button>
         </div>
       </header>
 
       <div className="app-body">
-        <aside className="sidebar">
-          <h2>Элементы</h2>
-          <Toolbar onAddElement={handleAddElement} />
-          {diagramId && (
-            <div className="toolbar-hint">
-              Диаграмма: {diagramId.substring(0, 8)}...
-            </div>
-          )}
-        </aside>
+        {viewMode === 'canvas' ? (
+          <>
+            <aside className="sidebar">
+              <h2>Элементы</h2>
+              <Toolbar onAddElement={handleAddElement} />
+              {diagramId && (
+                <div className="toolbar-hint">
+                  Диаграмма: {diagramId.substring(0, 8)}...
+                </div>
+              )}
+            </aside>
 
-        <main className="canvas-area">
-          <Canvas
-            elements={elements}
-            flows={flows}
-            diagramId={diagramId || ''}
-            onElementClick={handleElementClick}
-            onElementDrag={handleElementDrag}
-          />
-        </main>
+            <main className="canvas-area">
+              <Canvas
+                elements={elements}
+                flows={flows}
+                diagramId={diagramId || ''}
+                onElementClick={handleElementClick}
+                onElementDrag={handleElementDrag}
+              />
+            </main>
 
-        <aside className="properties">
-          <PropertiesPanel
-            elements={elements}
-            flows={flows}
-            selectedElementId={selectedElementId}
-            onDelete={handleDeleteElement}
-          />
-        </aside>
+            <aside className="properties">
+              <PropertiesPanel
+                elements={elements}
+                flows={flows}
+                selectedElementId={selectedElementId}
+                onDelete={handleDeleteElement}
+              />
+            </aside>
+          </>
+        ) : (
+          <KnowledgePanel />
+        )}
       </div>
 
       <footer className="app-footer">

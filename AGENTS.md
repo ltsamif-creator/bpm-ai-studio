@@ -694,7 +694,7 @@ BPM AI Studio/
 
 ## 8. Текущий статус проекта (честный доклад)
 
-### Стадия: M1 — Ядро и MCP-сервер (в процессе)
+### Стадия: M1 — Ядро и MCP-сервер (завершён) + M2 — Фронтенд (в процессе)
 
 Пройдено:
 - `README.md` — описание проекта для пользователей (есть).
@@ -705,6 +705,8 @@ BPM AI Studio/
 - `cargo check` — код компилируется без ошибок типов/синтаксиса.
 - SQLite схема и миграции (6 таблиц: projects, diagrams, elements, flows, analysis_reports, process_metrics).
 - MCP-сервер на axum, Streamable HTTP, порт 3100, JSON-RPC 2.0.
+- Релизная сборка проходит (`cargo build --release`, bpm-ai-studio.exe 10.5 МБ).
+- Все 9 интеграционных тестов проходят (`cargo test --test mcp_tests`).
 
 MCP-инструменты, реализованные в коде (14 из ~20 запланированных):
 - ✅ `process.create` — создание процесса + сохранение проекта и диаграммы в SQLite
@@ -722,33 +724,44 @@ MCP-инструменты, реализованные в коде (14 из ~20 
 - ✅ `process.analyze` — статический анализ по CBOK (узкие места, вопросы, предложения, отчёт в БД)
 - ✅ `system.status` — статус сервера
 
+Фронтенд (React + TypeScript + Vite + Tauri):
+- ✅ `src/App.tsx` — главная панель: создание процесса, валидация, анализ CBOK, экспорт XML
+- ✅ `src/components/Canvas.tsx` — SVG-холст с рендером элементов, клик, drag-and-drop
+- ✅ `src/components/Toolbar.tsx` — панель элементов (события, задачи, шлюзы, контейнеры)
+- ✅ `src/components/PropertiesPanel.tsx` — свойства элемента, удаление
+- ✅ `src/components/StatusBar.tsx` — статус MCP-сервера, счётчики
+- ✅ `src/mcp_client/index.ts` — клиент для JSON-RPC 2.0 вызовов к localhost:3100/mcp
+- ✅ `src/stores/diagram.ts` — Zustand-хранилище диаграммы
+- ✅ `src/vite-env.d.ts` — типы ImportMetaEnv
+- ✅ `npm run build` — сборка проходит (167 KB бандл)
+- ✅ `npx tsc --noEmit` — TypeScript строгий режим без ошибок
+
 **Не начато:**
-- Репозиторий на GitHub не создан (локальный git-репозиторий инициализирован, remote не добавлен).
-- Frontend (TypeScript + React, canvas, drag-and-drop, панель свойств) — не существует.
+- Репозиторий на GitHub — создан (`https://github.com/ltsamif-creator/bpm-ai-studio`), ветка `main` синхронизирована.
 - Инструменты: `idef0.*`, `knowledge_base.search`, `templates.list`, `templates.apply`, `system.settings.get/set`.
-- Установщик скрипт создан (`installer/bpm_ai_studio.iss`), но не собран (требует Inno Setup).
-- Тесты созданы (`tests/unit/process_tests.rs`, `tests/integration/mcp_tests.rs`), но не прогнаны (требует линковки).
+- Установщик скрипт создан (`installer/bpm_ai_studio.iss`), не собран (требует Inno Setup).
+- Тесты: 9 интеграционных тестов проходят; unit-тесты нужны.
 - Шаблон акта приёмки спринта создан (`tests/acceptance/SPRINT_TEMPLATE.md`).
 - Папки `skills/`, `examples/` созданы, но пусты.
-- База данных `bpm_ai_studio.db` создана миграциями, таблицы пусты (0 строк) — данные создаются через MCP-инструменты.
+- База данных `bpm_ai_studio.db` создана миграциями, таблицы пусты (0 строк).
 
 ### Оценка готовности к MVP
 
 | Критерий MVP | Статус |
 |--------------|--------|
-| Установка через .msi/.exe | ⚠️ Скрипт Inno Setup готов (`installer/bpm_ai_studio.iss`), не собран |
-| Создать BPMN-процесс drag-and-drop или через агента | ⚠️ Только через MCP `process.create` (без UI) |
+| Установка через .msi/.exe | ⚠️ Скрипт Inno Setup готов, не собран |
+| Создать BPMN-процесс через агента | ⚠️ Через MCP `process.create` + UI фронтенда |
 | Статическая валидация + уточняющие вопросы | ✅ `process.validate` и `process.analyze` реализованы |
-| Экспорт в BPMN 2.0 XML | ✅ `process.export_xml` реализован (из БД) |
-| Подключение любого MCP-агента | ✅ MCP-сервер на 127.0.0.1:3100, 14 инструментов |
+| Экспорт в BPMN 2.0 XML | ✅ `process.export_xml` реализован (из БД + UI кнопка) |
+| Подключение любого MCP-агента | ✅ 14 инструментов на 127.0.0.1:3100 |
 
 ### Требования к окружению для сборки
 
-Для сборки под Windows требуется MinGW (GCC для Windows) с библиотеками `libgcc_eh` и `libgcc`, либо Visual Studio Build Tools с Windows SDK (для MSVC toolchain). Без них линковка не удастся, хотя код компилируется корректно.
+Для сборки под Windows требуется MinGW-w64 (установлен через winget: `BrechtSanders.WinLibs.POSIX.UCRT`). PATH нужно обновить после установки. Альтернатива: Visual Studio Build Tools с Windows SDK.
 
 ### Вывод
 
-Проект находится на **стадии M1 — Ядро и MCP-сервер**. Бэкенд функционален на уровне MCP-инструментов. Осталось: frontend, тесты, установщик, инструменты idef0/база знаний/шаблоны/настройки. Ожидаемая продолжительность до MVP: 約 10–14 недель после завершения M1.
+Проект находится на **стадии M1 (завершён) + начало M2 (фронтенд)**. Бэкенд функционален на уровне 14 MCP-инструментов. Фронтенд создан и подключён к MCP-серверу. Осталось: инструменты idef0/база знаний/шаблоны/настройки, установщик, unit-тесты. Ожидаемая продолжительность до MVP: 約 8–12 недель.
 
 ---
 
