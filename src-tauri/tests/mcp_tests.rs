@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 
 use bpm_ai_studio::db::DatabasePool;
+use bpm_ai_studio::handlers::kb::KnowledgeHandlers;
 use bpm_ai_studio::handlers::process::ProcessHandlers;
 use bpm_ai_studio::handlers::AppState;
 
@@ -50,6 +51,7 @@ fn make_test_state() -> AppState {
 
     AppState {
         db: std::sync::Arc::new(std::sync::Mutex::new(conn)),
+        kb: KnowledgeHandlers::new("knowledge"),
     }
 }
 

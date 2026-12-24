@@ -1,6 +1,9 @@
 use crate::handlers::AppState;
-use crate::handlers::process::ProcessHandlers;
+use crate::handlers::idef0::Idef0Handlers;
 use crate::handlers::kb::KnowledgeHandlers;
+use crate::handlers::process::ProcessHandlers;
+use crate::handlers::settings::SettingsHandlers;
+use crate::handlers::templates::TemplatesHandlers;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tracing::{debug, info};
@@ -205,6 +208,89 @@ fn mcp_tools() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "idef0.build_a0",
+            description: "Создать контекстную диаграмму IDEF0 A0 (ICOM: входы, выходы, управление, механизмы).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string", "description": "Идентификатор проекта" },
+                    "name": { "type": "string", "description": "Название функции A0" },
+                    "inputs": { "type": "array", "items": { "type": "string" }, "description": "Список входов" },
+                    "outputs": { "type": "array", "items": { "type": "string" }, "description": "Список выходов" },
+                    "controls": { "type": "array", "items": { "type": "string" }, "description": "Список элементов управления" },
+                    "mechanisms": { "type": "array", "items": { "type": "string" }, "description": "Список механизмов" }
+                },
+                "required": ["projectId", "name"]
+            }),
+        },
+        ToolDefinition {
+            name: "idef0.refine",
+            description: "Декомпозировать функцию IDEF0 на дочернюю диаграмму (A0 → A1 → A2 → …).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "parentDiagramId": { "type": "string", "description": "Идентификатор родительской диаграммы" },
+                    "functionId": { "type": "string", "description": "Идентификатор функции для декомпозиции" }
+                },
+                "required": ["parentDiagramId", "functionId"]
+            }),
+        },
+        ToolDefinition {
+            name: "idef0.link_to_bpmn",
+            description: "Связать функцию IDEF0 с BPMN-процессом.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "functionId": { "type": "string", "description": "Идентификатор функции IDEF0" },
+                    "processId": { "type": "string", "description": "Идентификатор BPMN-процесса" }
+                },
+                "required": ["functionId", "processId"]
+            }),
+        },
+        ToolDefinition {
+            name: "templates.list",
+            description: "Список доступных шаблонов процессов (SCOR, APQC PCF, цепочка ценности Портера, SIPOC, O2C, P2P).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ToolDefinition {
+            name: "templates.apply",
+            description: "Применить шаблон процесса к проекту (создаёт диаграмму на основе шаблона).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "templateId": { "type": "string", "description": "Идентификатор шаблона" },
+                    "projectId": { "type": "string", "description": "Идентификатор проекта" }
+                },
+                "required": ["templateId", "projectId"]
+            }),
+        },
+        ToolDefinition {
+            name: "system.settings.get",
+            description: "Чтение настроек приложения (порт MCP, язык, директория скилов и т.д.).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Ключ настройки (опционально, если не указан — возвращаются все настройки)" }
+                },
+                "required": []
+            }),
+        },
+        ToolDefinition {
+            name: "system.settings.set",
+            description: "Запись настройки приложения.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Ключ настройки" },
+                    "value": { "description": "Значение настройки" }
+                },
+                "required": ["key", "value"]
+            }),
+        },
+        ToolDefinition {
             name: "system.status",
             description: "Возвращает статус приложения, версию и список открытых диаграмм.",
             input_schema: json!({
@@ -317,6 +403,13 @@ impl McpServer {
             "process.validate" => ProcessHandlers::validate(&self.state, arguments).await,
             "process.analyze" => ProcessHandlers::analyze(&self.state, arguments).await,
             "knowledge_base.search" => KnowledgeHandlers::search(&self.state.kb, arguments).await,
+            "idef0.build_a0" => Idef0Handlers::build_a0(&self.state, arguments).await,
+            "idef0.refine" => Idef0Handlers::refine(&self.state, arguments).await,
+            "idef0.link_to_bpmn" => Idef0Handlers::link_to_bpmn(&self.state, arguments).await,
+            "templates.list" => TemplatesHandlers::list(&self.state, arguments).await,
+            "templates.apply" => TemplatesHandlers::apply(&self.state, arguments).await,
+            "system.settings.get" => SettingsHandlers::get(&self.state, arguments).await,
+            "system.settings.set" => SettingsHandlers::set(&self.state, arguments).await,
             "system.status" => Ok(self.handle_system_status()),
             _ => Err(self.make_error(-32602, &format!("Unknown tool: {}", tool_name))),
         }
