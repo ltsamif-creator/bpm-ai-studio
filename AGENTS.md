@@ -705,8 +705,9 @@ BPM AI Studio/
 - `cargo check` — код компилируется без ошибок типов/синтаксиса.
 - SQLite схема и миграции (6 таблиц: projects, diagrams, elements, flows, analysis_reports, process_metrics).
 - MCP-сервер на axum, Streamable HTTP, порт 3100, JSON-RPC 2.0.
-- Релизная сборка проходит (`cargo build --release`, bpm-ai-studio.exe 10.5 МБ).
+- Релизная сборка проходит (`cargo build --release`, bpm-ai-studio.exe 10.5 МБ)
 - Все 9 интеграционных тестов проходят (`cargo test --test mcp_tests`).
+- Бэкенд обслуживает статические файлы фронтенда и автоматически открывает браузер при запуске (http://127.0.0.1:3100/)
 
 MCP-инструменты, реализованные в коде (22 из ~22 запланированных):
 - ✅ `process.create` — создание процесса + сохранение проекта и диаграммы в SQLite
