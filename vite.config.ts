@@ -14,7 +14,7 @@ export default defineConfig({
     strictPort: true,
   },
   build: {
-    outDir: '../src-tauri/gen/dist',
+    outDir: 'src-tauri/gen/dist',
     emptyOutDir: true,
   },
 });

@@ -7,7 +7,7 @@
 #define MyAppURL "https://github.com/ltsamif-creator/bpm-ai-studio"
 
 [Setup]
-AppId={{{A1B2C3D4-E5F6-7890-ABCD-1234567890AB}}}
+AppId={{A1B2C3D4-E5F6-7890-ABCD-1234567890AB}}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -16,10 +16,9 @@ AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
-LicenseFile=LICENSE
+LicenseFile=..\LICENSE
 OutputDir=installer\output
 OutputBaseFilename=BPM_AI_Studio_Setup_{#MyAppVersion}
-SetupIconFile=installer\resources\app.ico
 Compression=lzma
 SolidCompression=yes
 PrivilegesRequired=admin
@@ -30,23 +29,24 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "quicklaunchicon"; Description: "{cm:CreateQuickLaunchIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "src-tauri\target\release\bpm-ai-studio.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "src-tauri\target\release\bpm_ai_studio.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "bpm_ai_studio.db"; DestDir: "{app}"; Flags: ignoreversion
-Source: "skills\*"; DestDir: "{app}\skills"; Flags: ignoreversion createsubdirs
-Source: "examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion createsubdirs
+Source: "..\target\release\bpm-ai-studio.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\src-tauri\gen\dist\*"; DestDir: "{app}\www"; Flags: ignoreversion
+Source: "..\bpm_ai_studio.db"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\skills\*"; DestDir: "{app}\skills"; Flags: ignoreversion
+Source: "..\examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion
+Source: "..\knowledge\*"; DestDir: "{app}\knowledge"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppName}.exe"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\bpm-ai-studio.exe"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppName}.exe"; Tasks: desktopicon
+Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\bpm-ai-studio.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppName}.exe"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\bpm-ai-studio.exe"; Description: "{cm:LaunchProgram,BPM AI Studio}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\skills"
 Type: filesandordirs; Name: "{app}\examples"
+Type: filesandordirs; Name: "{app}\knowledge"
