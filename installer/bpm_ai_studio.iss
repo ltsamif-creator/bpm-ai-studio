@@ -32,11 +32,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\target\release\bpm-ai-studio.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\src-tauri\gen\dist\*"; DestDir: "{app}\www"; Flags: ignoreversion
+Source: "..\src-tauri\gen\dist\*"; DestDir: "{app}\www"; Flags: ignoreversion recursesubdirs
 Source: "..\bpm_ai_studio.db"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\skills\*"; DestDir: "{app}\skills"; Flags: ignoreversion
-Source: "..\examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion
-Source: "..\knowledge\*"; DestDir: "{app}\knowledge"; Flags: ignoreversion
+Source: "..\skills\*"; DestDir: "{app}\skills"; Flags: ignoreversion recursesubdirs
+Source: "..\examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion recursesubdirs
+Source: "..\knowledge\*"; DestDir: "{app}\knowledge"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\bpm-ai-studio.exe"

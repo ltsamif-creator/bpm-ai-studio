@@ -1,13 +1,13 @@
 use axum::{
     extract::State,
-    http::{header, HeaderValue},
+    http::{header, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Json, Response},
     routing::{get, post},
     Router,
 };
 use serde_json::{json, Value};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use tracing::{debug, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -44,16 +44,19 @@ async fn main() {
 
     // Определяем директорию со статическими файлами фронтенда
     let static_dir = std::env::var("BPM_STATIC_DIR")
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|| {
             if let Ok(exe_path) = std::env::current_exe() {
                 if let Some(dir) = exe_path.parent() {
                     let www = dir.join("www");
                     if www.is_dir() {
+                        info!("Found www directory at: {}", www.display());
                         return www.to_string_lossy().to_string();
                     }
                 }
             }
-            "src-tauri/gen/dist".to_string()
+            let fallback = "src-tauri/gen/dist".to_string();
+            warn!("www directory not found next to exe, using fallback: {}", fallback);
+            fallback
         });
 
     info!("Static files served from: {}", static_dir);
@@ -89,6 +92,7 @@ struct AppServerState {
 
 /// Открыть браузер по указанному URL (Windows)
 fn open_browser(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    info!("Opening browser: {}", url);
     std::process::Command::new("cmd")
         .args(["/C", "start", url])
         .spawn()?;
@@ -98,10 +102,16 @@ fn open_browser(url: &str) -> Result<(), Box<dyn std::error::Error>> {
 /// Сервируем index.html (точка входа SPA)
 async fn serve_index(State(state): State<Arc<AppServerState>>) -> Response {
     let index_path = Path::new(&state.static_dir).join("index.html");
+    info!("Serving index.html from: {}", index_path.display());
     match std::fs::read_to_string(&index_path) {
         Ok(content) => Html(content).into_response(),
-        Err(_) => {
-            Html("<html><body><h1>BPM AI Studio</h1><p>Frontend files not found. Please ensure the application is installed correctly.</p></body></html>".to_string()).into_response()
+        Err(e) => {
+            warn!("Failed to read index.html: {}", e);
+            Html(format!(
+                "<html><body><h1>BPM AI Studio</h1><p>Frontend files not found.</p><p>Expected at: {}</p><p>Please ensure the application is installed correctly.</p></body></html>",
+                index_path.display()
+            ))
+            .into_response()
         }
     }
 }
@@ -112,12 +122,16 @@ async fn serve_static(
     axum::extract::Path(path): axum::extract::Path<String>,
 ) -> Response {
     let file_path = Path::new(&state.static_dir).join(&path);
+    debug!("Serving static file: {}", file_path.display());
     match serve_file(&file_path) {
         Ok(response) => response,
-        Err(_) => Response::builder()
-            .status(axum::http::StatusCode::NOT_FOUND)
-            .body(axum::body::Body::empty())
-            .unwrap(),
+        Err(e) => {
+            warn!("Failed to serve static file {}: {}", file_path.display(), e);
+            Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        }
     }
 }
 
