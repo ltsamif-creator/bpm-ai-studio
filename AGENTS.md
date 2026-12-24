@@ -751,7 +751,7 @@ MCP-инструменты, реализованные в коде (22 из ~22 
 
 **Не начато:**
 - Репозиторий на GitHub — создан (`https://github.com/ltsamif-creator/bpm-ai-studio`), ветка `main` синхронизирована.
-- Установщик скрипт создан (`installer/bpm_ai_studio.iss`), не собран (требует Inno Setup).
+- Установщик скрипт создан (`installer/bpm_ai_studio.iss`), собран (`installer/installer/output/BPM_AI_Studio_Setup_0.1.0.exe`, 4.7 МБ).
 - Тесты: 9 интеграционных тестов проходят; unit-тесты нужны.
 - Шаблон акта приёмки спринта создан (`tests/acceptance/SPRINT_TEMPLATE.md`).
 - Папки `skills/`, `examples/` созданы, но пусты.
