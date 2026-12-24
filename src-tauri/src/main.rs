@@ -140,8 +140,11 @@ async fn serve_static(
     State(state): State<Arc<AppServerState>>,
     axum::extract::Path(path): axum::extract::Path<String>,
 ) -> Response {
-    let file_path = Path::new(&state.static_dir).join(&path);
-    debug!("Serving static file: {}", file_path.display());
+    // В axum маршрут "/assets/*path" извлекает только часть после "/assets/",
+    // поэтому добавляем "assets/" обратно к пути
+    let asset_path = format!("assets/{}", path);
+    let file_path = Path::new(&state.static_dir).join(&asset_path);
+    debug!("Serving static file: {} (raw path: {})", file_path.display(), path);
     match serve_file(&file_path) {
         Ok(response) => response,
         Err(e) => {
