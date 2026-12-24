@@ -43,22 +43,7 @@ async fn main() {
     let mcp_server = McpServer::new(app_state);
 
     // Определяем директорию со статическими файлами фронтенда
-    let static_dir = std::env::var("BPM_STATIC_DIR")
-        .unwrap_or_else(|| {
-            if let Ok(exe_path) = std::env::current_exe() {
-                if let Some(dir) = exe_path.parent() {
-                    let www = dir.join("www");
-                    if www.is_dir() {
-                        info!("Found www directory at: {}", www.display());
-                        return www.to_string_lossy().to_string();
-                    }
-                }
-            }
-            let fallback = "src-tauri/gen/dist".to_string();
-            warn!("www directory not found next to exe, using fallback: {}", fallback);
-            fallback
-        });
-
+    let static_dir = find_static_dir();
     info!("Static files served from: {}", static_dir);
 
     let app_state = AppServerState {
@@ -82,6 +67,40 @@ async fn main() {
 
     let listener = tokio::net::TcpListener::bind(addr).await.expect("failed to bind");
     axum::serve(listener, app).await.expect("server error");
+}
+
+/// Найти директорию со статическими файлами фронтенда
+fn find_static_dir() -> String {
+    // Вариант 1: переменная окружения
+    if let Ok(dir) = std::env::var("BPM_STATIC_DIR") {
+        if Path::new(&dir).join("index.html").exists() {
+            info!("Found www directory via BPM_STATIC_DIR env: {}", dir);
+            return dir;
+        }
+    }
+
+    // Вариант 2: рядом с exe
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
+            let www = dir.join("www");
+            if www.join("index.html").exists() {
+                info!("Found www directory next to exe: {}", www.display());
+                return www.to_string_lossy().to_string();
+            }
+            // Вариант 3: в текущей директории
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let www_cwd = cwd.join("www");
+            if www_cwd.join("index.html").exists() {
+                info!("Found www directory in cwd: {}", www_cwd.display());
+                return www_cwd.to_string_lossy().to_string();
+            }
+        }
+    }
+
+    // Вариант 4: fallback для разработки
+    let fallback = "src-tauri/gen/dist".to_string();
+    warn!("www directory not found, using fallback: {}", fallback);
+    fallback
 }
 
 /// Состояние сервера
