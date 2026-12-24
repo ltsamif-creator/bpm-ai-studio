@@ -3,7 +3,7 @@
  * Подключается к локальному MCP-серверу (Streamable HTTP, localhost:3100).
  */
 
-const MCP_BASE_URL = import.meta.env.VITE_MCP_URL || 'http://127.0.0.1:3100';
+const MCP_BASE_URL = import.meta.env?.VITE_MCP_URL || 'http://127.0.0.1:3100';
 const MCP_ENDPOINT = `${MCP_BASE_URL}/mcp`;
 
 let requestId = 0;
@@ -56,11 +56,11 @@ class MCPClient {
     return result.tools || [];
   }
 
-  async callTool(toolName: string, arguments: Record<string, unknown>): Promise<MCPToolResult> {
+  async callTool(toolName: string, toolArgs: Record<string, unknown>): Promise<MCPToolResult> {
     try {
       const result: any = await this.call('tools/call', {
         name: toolName,
-        arguments,
+        arguments: toolArgs,
       });
       return { success: true, data: result };
     } catch (error: any) {

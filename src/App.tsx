@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useDiagramStore } from './stores/diagram';
 import { mcpClient } from './mcp_client';
 import Canvas from './components/Canvas';
@@ -9,6 +9,7 @@ import StatusBar from './components/StatusBar';
 export default function App() {
   const [isConnected, setIsConnected] = useState(false);
   const [isChecking, setIsChecking] = useState(true);
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const {
     diagramId,
     processId,
@@ -18,6 +19,10 @@ export default function App() {
     isLoading,
     error,
     setDiagram,
+    addElement,
+    updateElement,
+    deleteElement,
+    removeFlowsForElement,
     setLoading,
     setError,
   } = useDiagramStore();
@@ -37,8 +42,9 @@ export default function App() {
     checkConnection();
   }, []);
 
-  const handleCreateProcess = async () => {
-    const procName = window.processName || 'Новый процесс';
+  const handleCreateProcess = useCallback(async () => {
+    const procName = window.prompt ? window.prompt('Название процесса:', 'Новый процесс') : 'Новый процесс';
+    if (!procName) return;
     setLoading(true);
     setError(null);
     try {
@@ -48,7 +54,6 @@ export default function App() {
       if (result.success) {
         const { diagramId: did, processId: pid, xml } = result.data || {};
         setDiagram(did, pid, procName, [], []);
-        // Импортируем XML если есть
         if (xml) {
           await mcpClient.callTool('process.import_xml', { xml });
         }
@@ -60,9 +65,9 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [setDiagram, setLoading, setError]);
 
-  const handleValidate = async () => {
+  const handleValidate = useCallback(async () => {
     if (!diagramId) return;
     setLoading(true);
     setError(null);
@@ -88,9 +93,9 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [diagramId, setLoading, setError]);
 
-  const handleAnalyze = async () => {
+  const handleAnalyze = useCallback(async () => {
     if (!diagramId) return;
     setLoading(true);
     setError(null);
@@ -112,7 +117,114 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [diagramId, setLoading, setError]);
+
+  const handleAddElement = useCallback(async (type: string, label: string, x: number, y: number) => {
+    if (!diagramId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const result: any = await mcpClient.callTool('process.add_element', {
+        diagramId,
+        elementType: type,
+        name: label,
+        x,
+        y,
+      });
+      if (result.success) {
+        const elementId = result.data?.elementId;
+        addElement({
+          id: elementId,
+          elementType: type,
+          name: label,
+          x,
+          y,
+          width: 100,
+          height: 60,
+          properties: {},
+        });
+        setSelectedElementId(elementId);
+      } else {
+        setError(result.error?.message || 'Не удалось добавить элемент');
+      }
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [diagramId, addElement, setLoading, setError]);
+
+  const handleElementDrag = useCallback(async (id: string, x: number, y: number) => {
+    if (!diagramId) return;
+    try {
+      await mcpClient.callTool('process.update_element', {
+        diagramId,
+        elementId: id,
+        patch: { x, y },
+      });
+      updateElement(id, { x, y });
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }, [diagramId, updateElement, setError]);
+
+  const handleElementClick = useCallback((id: string) => {
+    setSelectedElementId(id);
+  }, []);
+
+  const handleDeleteElement = useCallback(async () => {
+    if (!selectedElementId || !diagramId) return;
+    if (!window.confirm('Удалить элемент и все связанные потоки?')) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const result: any = await mcpClient.callTool('process.delete_element', {
+        diagramId,
+        elementId: selectedElementId,
+      });
+      if (result.success) {
+        deleteElement(selectedElementId);
+        removeFlowsForElement(selectedElementId);
+        setSelectedElementId(null);
+      } else {
+        setError(result.error?.message || 'Не удалось удалить элемент');
+      }
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedElementId, diagramId, deleteElement, removeFlowsForElement, setLoading, setError]);
+
+  const handleExportXml = useCallback(async () => {
+    if (!diagramId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const result: any = await mcpClient.callTool('process.export_xml', {
+        diagramId,
+      });
+      if (result.success) {
+        const xml = result.data?.xml || '';
+        const blob = new Blob([xml], { type: 'application/xml' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${name || 'process'}.bpmn`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        setError('BPMN 2.0 XML экспортирован');
+      } else {
+        setError(result.error?.message || 'Ошибка экспорта');
+      }
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [diagramId, name, setLoading, setError]);
 
   return (
     <div className="app">
@@ -140,22 +252,25 @@ export default function App() {
           >
             Анализ (CBOK)
           </button>
+          <button
+            disabled={!diagramId || isLoading}
+            onClick={handleExportXml}
+            className="btn btn-secondary"
+          >
+            Экспорт XML
+          </button>
         </div>
       </header>
 
       <div className="app-body">
         <aside className="sidebar">
           <h2>Элементы</h2>
-          <Toolbar onAddElement={(type, name, x, y) => {
-            if (!diagramId) return;
-            mcpClient.callTool('process.add_element', {
-              diagramId,
-              elementType: type,
-              name,
-              x,
-              y,
-            });
-          }} />
+          <Toolbar onAddElement={handleAddElement} />
+          {diagramId && (
+            <div className="toolbar-hint">
+              Диаграмма: {diagramId.substring(0, 8)}...
+            </div>
+          )}
         </aside>
 
         <main className="canvas-area">
@@ -163,6 +278,8 @@ export default function App() {
             elements={elements}
             flows={flows}
             diagramId={diagramId || ''}
+            onElementClick={handleElementClick}
+            onElementDrag={handleElementDrag}
           />
         </main>
 
@@ -170,7 +287,8 @@ export default function App() {
           <PropertiesPanel
             elements={elements}
             flows={flows}
-            selectedElementId={null}
+            selectedElementId={selectedElementId}
+            onDelete={handleDeleteElement}
           />
         </aside>
       </div>

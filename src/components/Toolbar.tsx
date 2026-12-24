@@ -1,22 +1,7 @@
 import { useState } from 'react';
 
-const ELEMENT_TYPES = [
-  { type: 'startEvent', label: 'Событие начала', color: '#22c55e' },
-  { type: 'endEvent', label: 'Событие конца', color: '#ef4444' },
-  { type: 'task', label: 'Задача', color: '#2563eb' },
-  { type: 'serviceTask', label: 'Сервисная задача', color: '#4f46e5' },
-  { type: 'userTask', label: 'Пользовательская задача', color: '#db2777' },
-  { type: 'exclusiveGateway', label: 'Исключающий шлюз', color: '#d97706' },
-  { type: 'parallelGateway', label: 'Параллельный шлюз', color: '#d97706' },
-  { type: 'intermediateEvent', label: 'Промежуточное событие', color: '#d97706' },
-  { type: 'subprocess', label: 'Подпроцесс', color: '#6b7280' },
-  { type: 'annotation', label: 'Аннотация', color: '#ca8a04' },
-  { type: 'pool', label: 'Бассейн (Pool)', color: '#94a3b8' },
-  { type: 'lane', label: 'Дорожка (Lane)', color: '#94a3b8' },
-];
-
 interface ToolbarProps {
-  onAddElement: (type: string, name: string, x: number, y: number) => void;
+  onAddElement: (type: string, label: string, x: number, y: number) => void;
 }
 
 export default function Toolbar({ onAddElement }: ToolbarProps) {

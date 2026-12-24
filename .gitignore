@@ -25,6 +25,11 @@ src-tauri/target/
 src-tauri/gen/
 target/
 
+# Frontend
+node_modules/
+package-lock.json
+dist/
+
 # Temporary
 *.tmp
 *.temp

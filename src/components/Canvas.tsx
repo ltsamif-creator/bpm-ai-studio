@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 interface CanvasProps {
   elements: Array<{
@@ -18,22 +18,67 @@ interface CanvasProps {
     flowType: string;
   }>;
   diagramId: string;
+  onElementClick?: (id: string) => void;
+  onElementDrag?: (id: string, x: number, y: number) => void;
 }
 
-export default function Canvas({ elements, flows, diagramId }: CanvasProps) {
+export default function Canvas({
+  elements,
+  flows,
+  diagramId,
+  onElementClick,
+  onElementDrag,
+}: CanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragElementId, setDragElementId] = useState<string | null>(null);
+  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
 
   useEffect(() => {
     if (!containerRef.current) return;
-    // Здесь будет логика отрисовки холста (React Flow, или propre решение на SVG/Canvas)
-    // Пока базовая отрисовка через SVG
   }, [elements, flows, diagramId]);
+
+  const handleMouseDown = (e: React.MouseEvent, elementId: string) => {
+    e.stopPropagation();
+    setIsDragging(true);
+    setDragElementId(elementId);
+    const element = elements.find((el) => el.id === elementId);
+    if (element) {
+      setDragStart({ x: e.clientX - element.x, y: e.clientY - element.y });
+    }
+  };
+
+  const handleMouseUp = () => {
+    if (isDragging && dragElementId && onElementDrag) {
+      const element = elements.find((el) => el.id === dragElementId);
+      if (element) {
+        const rect = containerRef.current!.getBoundingClientRect();
+        onElementDrag(
+          dragElementId,
+          dragStart.x + (eClientX.current || 0) - rect.left,
+          dragStart.y + (eClientY.current || 0) - rect.top
+        );
+      }
+    }
+    setIsDragging(false);
+    setDragElementId(null);
+  };
+
+  const eClientX = useRef(0);
+  const eClientY = useRef(0);
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    eClientX.current = e.clientX;
+    eClientY.current = e.clientY;
+  };
 
   return (
     <div
       ref={containerRef}
       className="canvas-container"
       style={{ width: '100%', height: '100%', position: 'relative', overflow: 'auto', background: '#f8fafc' }}
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
     >
       <svg
         className="canvas-svg"
@@ -59,8 +104,15 @@ export default function Canvas({ elements, flows, diagramId }: CanvasProps) {
         {/* Элементы */}
         {elements.map((el) => {
           const color = getElementColor(el.elementType);
+          const isDraggingNow = isDragging && dragElementId === el.id;
           return (
-            <g key={el.id} transform={`translate(${el.x}, ${el.y})`} style={{ cursor: 'pointer' }}>
+            <g
+              key={el.id}
+              transform={`translate(${el.x}, ${el.y})`}
+              style={{ cursor: 'pointer' }}
+              onMouseDown={(e) => handleMouseDown(e, el.id)}
+              onClick={() => onElementClick?.(el.id)}
+            >
               <rect
                 width={el.width}
                 height={el.height}
@@ -68,6 +120,7 @@ export default function Canvas({ elements, flows, diagramId }: CanvasProps) {
                 stroke={color.border}
                 strokeWidth="2"
                 rx={el.elementType === 'startEvent' || el.elementType === 'endEvent' ? 50 : 4}
+                opacity={isDraggingNow ? 0.7 : 1}
               />
               {el.elementType === 'startEvent' || el.elementType === 'endEvent' ? (
                 <circle
@@ -87,6 +140,7 @@ export default function Canvas({ elements, flows, diagramId }: CanvasProps) {
                 fill="#1e293b"
                 fontSize="12"
                 fontFamily="system-ui, sans-serif"
+                pointerEvents="none"
               >
                 {el.name}
               </text>
