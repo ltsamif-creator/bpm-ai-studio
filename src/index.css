@@ -2740,7 +2740,7 @@ button.status-tile:hover {
 
 .welcome-features {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 12px;
   margin-top: 26px;
 }
@@ -2778,6 +2778,12 @@ button.status-tile:hover {
   background: var(--success-soft);
   border-color: var(--success-border);
   color: var(--success);
+}
+
+.welcome-feature-icon.violet {
+  background: #f5f3ff;
+  border-color: #ddd6fe;
+  color: #7c3aed;
 }
 
 .welcome-feature-title {

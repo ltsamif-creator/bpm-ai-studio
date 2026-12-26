@@ -1356,7 +1356,7 @@ function EmptyWorkspace({
           вопросы — всё локально, без облака.
         </p>
 
-        <div className="welcome-actions">
+          <div className="welcome-actions">
           <button type="button" className="btn btn-primary" onClick={onCreate} disabled={!connected}>
             <PlusIcon size={16} />
             Создать процесс
@@ -1426,6 +1426,16 @@ function EmptyWorkspace({
               OpenCode или собственного агента.
             </div>
           </div>
+          <div className="welcome-feature">
+            <span className="welcome-feature-icon violet">
+              <SparklesIcon size={19} />
+            </span>
+            <div className="welcome-feature-title">Инициатива «Неутомимый аналитик»</div>
+            <div className="welcome-feature-text">
+              Агенты перебирают варианты процесса, сокращая потери времени при сохранении
+              компетенций и передачи информации.
+            </div>
+          </div>
         </div>
 
         <div className="welcome-knowledge">
@@ -1435,7 +1445,7 @@ function EmptyWorkspace({
             <button type="button" className="link-btn" onClick={onKnowledge}>
               базу знаний BPM CBOK
             </button>{' '}
-            — 8 статей с правилами моделирования и анализа процессов.
+            — 9 статей с правилами моделирования, анализа и инициативой «Неутомимый аналитик».
           </span>
         </div>
       </div>

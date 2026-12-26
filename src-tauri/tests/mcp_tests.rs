@@ -666,3 +666,105 @@ async fn test_integration_knowledge_search_with_cyrillic_query() {
         assert!(item.get("score").and_then(|v| v.as_f64()).is_some());
     }
 }
+
+#[tokio::test]
+async fn test_integration_analyze_detects_rework_and_handoffs() {
+    let state = make_test_state();
+
+    let create = call_tool(
+        &state,
+        "process.create",
+        json!({ "name": "Time Loss Test" }),
+    )
+    .await;
+    let diagram_id = create
+        .get("diagramId")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
+
+    let mut ids = Vec::new();
+    for (element_type, name, role) in [
+        ("startEvent", "Старт", None),
+        ("task", "Проверка заявки", Some("Менеджер")),
+        ("task", "Согласование", Some("Юрист")),
+        ("endEvent", "Финиш", None),
+    ] {
+        let mut args = json!({
+            "diagramId": diagram_id,
+            "elementType": element_type,
+            "name": name,
+            "x": 100.0,
+            "y": 100.0
+        });
+        if let Some(role) = role {
+            args["properties"] = json!({ "role": role });
+        }
+        let res = call_tool(&state, "process.add_element", args).await;
+        ids.push(
+            res.get("elementId")
+                .and_then(|v| v.as_str())
+                .unwrap()
+                .to_string(),
+        );
+    }
+
+    // start → проверка → согласование → финиш + петля доработки (согласование → проверка)
+    for (from, to) in [(0, 1), (1, 2), (2, 3), (2, 1)] {
+        call_tool(
+            &state,
+            "process.connect",
+            json!({
+                "diagramId": diagram_id,
+                "sourceId": ids[from],
+                "targetId": ids[to],
+                "flowType": "sequenceFlow"
+            }),
+        )
+        .await;
+    }
+
+    let analysis = call_tool(
+        &state,
+        "process.analyze",
+        json!({ "diagramId": diagram_id }),
+    )
+    .await;
+    let bottlenecks = analysis
+        .get("bottlenecks")
+        .and_then(|v| v.as_array())
+        .unwrap();
+    let has_rework = bottlenecks.iter().any(|b| {
+        b.get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("Петля доработки")
+    });
+    let has_handoff = bottlenecks.iter().any(|b| {
+        b.get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("Передача работы между ролями")
+    });
+    assert!(
+        has_rework,
+        "expected rework loop bottleneck, got: {:?}",
+        bottlenecks
+    );
+    assert!(
+        has_handoff,
+        "expected role handoff bottleneck, got: {:?}",
+        bottlenecks
+    );
+
+    let suggestions = analysis
+        .get("suggestions")
+        .and_then(|v| v.as_array())
+        .unwrap();
+    assert!(suggestions.iter().any(|s| {
+        s.get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("потери времени")
+    }));
+}

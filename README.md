@@ -28,7 +28,21 @@ Business analysis is not about drawing boxes. It is about understanding how work
 - **Static validation** — checks for missing start/end events, isolated elements, gateways without flows, and dead-end cycles
 - **Process analysis (BPM CBOK)** — identifies bottlenecks, generates clarifying questions for the analyst, and suggests improvements based on the 18 design principles from BPM CBOK Chapter 6
 - **BPMN 2.0 XML export/import** — standards-compliant process files, no Camunda Engine required
+- **“Tireless Analyst” initiative (roadmap)** — agents systematically enumerate and model process variants to minimize time losses while preserving competency logic and transferred information
 - **Local-first** — your data stays on your computer. No cloud LLM required unless you explicitly choose one.
+
+## New initiative — “Tireless Analyst”: autonomous process enumeration
+
+AI agents and models can work long and tirelessly. BPM AI Studio proposes to put that endurance to work not for a single clever suggestion, but for **systematic enumeration and modeling of process variants** in search of an ideal process with minimal time losses (waiting, unnecessary handoffs, approvals, rework, idle time).
+
+A business analyst defines the AS-IS process and its constraints; agents then generate many candidate redesigns, validate them and compare them. Two invariants are non-negotiable in every variant:
+
+- **Competency logic** — every step is still performed by a role that is qualified and authorized for it; decisions and accountability are never handed to an unqualified role.
+- **Transferred information** — every step still receives all required inputs and passes on its outputs; documents, data, variables, notifications and control points stay intact.
+
+Variants that cut time only by breaking a competency or an information flow are rejected or explicitly flagged as requiring an organizational decision. Valid candidates are evaluated on cycle time (processing + waiting), handoffs, WIP and throughput (Little's law), resource load, cost, quality and implementation risk — and returned as a Pareto set of TO-BE proposals rather than a single answer. The human analyst and process owner make the final call.
+
+The initiative's protocol is described in the built-in knowledge base (article “Tireless Analyst”, available to humans and to agents through `knowledge_base.search`), in `AGENTS.md` §1.3, and in the roadmap `PROJECT_PLAN.md` (milestone M8). Dedicated MCP tools for variant enumeration are not implemented yet: the contract will be agreed and documented before any tool is added.
 
 ## Supported notations
 
@@ -52,7 +66,7 @@ Business analysts working with AI technologies. The application is free, open so
 2. Launch **BPM AI Studio** from the Start menu — the local server starts and opens the editor in your default browser at `http://127.0.0.1:3100/`.
 3. Create a process, draw a diagram or apply a template, run validation and CBOK analysis, and export BPMN 2.0 XML.
 4. Connect any MCP agent (Claude, Cursor, OpenCode, your own) to the built-in Streamable HTTP endpoint `http://127.0.0.1:3100/mcp` (change the port with the `BPM_PORT` environment variable).
-5. Browse the built-in BPM CBOK knowledge base from the **База знаний** panel or through the `knowledge_base.search` MCP tool.
+5. Browse the built-in knowledge base from the **База знаний** panel (9 articles, including the “Tireless Analyst” initiative) or through the `knowledge_base.search` MCP tool.
 
 All project data is stored locally in `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db`. No cloud services are required.
 

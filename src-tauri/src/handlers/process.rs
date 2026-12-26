@@ -994,6 +994,82 @@ impl ProcessHandlers {
             *incoming.entry(tgt.to_string()).or_insert(0) += 1;
         }
 
+        // Имена элементов и роли задач для анализа потерь времени
+        let mut names: HashMap<&str, &str> = HashMap::new();
+        let mut task_roles: HashMap<&str, &str> = HashMap::new();
+        for e in &elements {
+            let id = e.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let name = e.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if !id.is_empty() {
+                names.insert(id, name);
+            }
+            let etype = e.get("elementType").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(etype, "task" | "userTask" | "serviceTask" | "scriptTask") {
+                let role = e
+                    .get("properties")
+                    .and_then(|v| v.as_object())
+                    .and_then(|props| props.get("role"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty());
+                if let Some(role) = role {
+                    task_roles.insert(id, role);
+                }
+            }
+        }
+        let describe = |id: &str, name: &str| {
+            if name.is_empty() {
+                id.to_string()
+            } else {
+                format!("'{}' ({})", name, id)
+            }
+        };
+
+        // Петли доработки (rework loops): возврат к ранее пройденной задаче — потеря времени
+        let loops = find_rework_loops(&flows);
+        for (from, to) in &loops {
+            let from_name = names.get(from.as_str()).copied().unwrap_or("");
+            let to_name = names.get(to.as_str()).copied().unwrap_or("");
+            bottlenecks.push(json!({
+                "location": format!("flow:{}->{}", from, to),
+                "elementId": from.as_str(),
+                "description": format!(
+                    "Петля доработки: {} → {}. Возврат к ранее выполненной задаче создаёт потери времени на повторную работу и ожидание",
+                    describe(from, from_name),
+                    describe(to, to_name)
+                ),
+                "severity": "medium",
+                "rootCause": "Петля возврата на доработку (rework loop) — источник потерь времени (BPM CBOK, глава 5)"
+            }));
+        }
+
+        // Передачи работы между ролями (handoffs): потенциальные задержки и потери информации
+        let mut handoff_count = 0usize;
+        for f in &flows {
+            let src = f.get("sourceId").and_then(|v| v.as_str()).unwrap_or("");
+            let tgt = f.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
+            let (Some(src_role), Some(tgt_role)) = (task_roles.get(src), task_roles.get(tgt))
+            else {
+                continue;
+            };
+            if src_role == tgt_role {
+                continue;
+            }
+            handoff_count += 1;
+            let src_name = names.get(src).copied().unwrap_or("");
+            let tgt_name = names.get(tgt).copied().unwrap_or("");
+            bottlenecks.push(json!({
+                "location": format!("handoff:{}->{}", src, tgt),
+                "elementId": src,
+                "description": format!(
+                    "Передача работы между ролями «{}» и «{}»: {} → {} — потенциальные задержки и потери информации",
+                    src_role, tgt_role, describe(src, src_name), describe(tgt, tgt_name)
+                ),
+                "severity": "low",
+                "rootCause": "Передача ответственности между ролями (принцип минимума передач, BPM CBOK, глава 6)"
+            }));
+        }
+
         // Узкие места: элементы с высокой степенью связности (>= 3 входящих) или задачи без роли
         for e in &elements {
             let etype = e.get("elementType").and_then(|v| v.as_str()).unwrap_or("");
@@ -1101,9 +1177,20 @@ impl ProcessHandlers {
         }));
         suggestions.push(json!({
             "type": "simplifyGateway",
-            "description": "Проверьте возможность упрощения шлюзов и減ления количества ветвлений (принцип простоты, CBOK глава 6)",
+            "description": "Проверьте возможность упрощения шлюзов и сокращения количества ветвлений (принцип простоты, CBOK глава 6)",
             "principle": "Простота и ясность (CBOK, глава 6)"
         }));
+        if !loops.is_empty() || handoff_count > 0 {
+            suggestions.push(json!({
+                "type": "eliminateWaste",
+                "description": format!(
+                    "Сократите потери времени: петель доработки — {}, передач между ролями — {}. Пересмотрите маршрут процесса и распределение ролей (инициатива «Неутомимый аналитик»)",
+                    loops.len(),
+                    handoff_count
+                ),
+                "principle": "Устранение потерь и минимум передач (BPM CBOK, главы 5–6)"
+            }));
+        }
         suggestions.push(json!({
             "type": "singlePointOfContact",
             "description": "Назначьте одну точку контакта для всего процесса (process owner), чтобы избежать размытой ответственности",
@@ -1361,4 +1448,61 @@ impl ProcessHandlers {
             _ => json!({ "code": -32602, "message": format!("Unknown tool: {}", tool_name) }),
         }
     }
+}
+
+/// Находит обратные рёбра (петли доработки) в графе потоков.
+/// Возвращает пары `(source_id, target_id)` в детерминированном порядке.
+fn find_rework_loops(flows: &[Value]) -> Vec<(String, String)> {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    let mut adjacency: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut nodes: BTreeSet<String> = BTreeSet::new();
+    for flow in flows {
+        let src = flow.get("sourceId").and_then(|v| v.as_str()).unwrap_or("");
+        let tgt = flow.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
+        if src.is_empty() || tgt.is_empty() {
+            continue;
+        }
+        adjacency
+            .entry(src.to_string())
+            .or_default()
+            .insert(tgt.to_string());
+        nodes.insert(src.to_string());
+        nodes.insert(tgt.to_string());
+    }
+    let adjacency: BTreeMap<String, Vec<String>> = adjacency
+        .into_iter()
+        .map(|(node, next)| (node, next.into_iter().collect()))
+        .collect();
+
+    let mut color: HashMap<String, u8> = HashMap::new();
+    let mut loops: Vec<(String, String)> = Vec::new();
+    for start in &nodes {
+        if color.get(start).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        color.insert(start.clone(), 1);
+        let mut stack: Vec<(String, usize)> = vec![(start.clone(), 0)];
+        while let Some((node, idx)) = stack.last().map(|(n, i)| (n.clone(), *i)) {
+            let neighbors = adjacency.get(&node).map(|v| v.as_slice()).unwrap_or(&[]);
+            if idx < neighbors.len() {
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
+                }
+                let next = neighbors[idx].clone();
+                match color.get(&next).copied().unwrap_or(0) {
+                    0 => {
+                        color.insert(next.clone(), 1);
+                        stack.push((next, 0));
+                    }
+                    1 => loops.push((node, next)),
+                    _ => {}
+                }
+            } else {
+                color.insert(node, 2);
+                stack.pop();
+            }
+        }
+    }
+    loops
 }
