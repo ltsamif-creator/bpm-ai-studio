@@ -31,7 +31,7 @@ Business analysis is not about drawing boxes. It is about understanding how work
 - **Process analysis (BPM CBOK)** — identifies bottlenecks, generates clarifying questions for the analyst, and suggests improvements based on the 18 design principles from BPM CBOK Chapter 6
 - **BPMN 2.0 XML export/import** — standards-compliant process files, no Camunda Engine required
 - **“Tireless Analyst” initiative (roadmap)** — agents systematically enumerate and model process variants to minimize time losses while preserving competency logic and transferred information
-- **Background service on Windows** — no terminal window: the server starts hidden at sign-in, survives closing the browser, and logs to a file; the Start menu shortcut simply opens the UI
+- **Background service on Windows** — no terminal window: the server starts hidden at sign-in, survives closing the browser, logs to a file and shows a logo icon in the system tray (click to open the UI, right-click for log/stop); the Start menu shortcut simply opens the UI
 - **Local-first** — your data stays on your computer. No cloud LLM required unless you explicitly choose one.
 
 ## New initiative — “Tireless Analyst”: autonomous process enumeration
@@ -77,14 +77,19 @@ All project data is stored locally in `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studi
 
 The release executable is built as a GUI-subsystem application, so no console window appears. The installer registers auto-start at user sign-in (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `BPM AI Studio`, command `"…\bpm-ai-studio.exe" --background`). Closing the browser does not stop the server; launching the shortcut again simply reopens the UI.
 
+While the server is running, its logo icon is shown in the Windows system tray (Windows 11 may place new icons in the hidden icons overflow `^` — drag it onto the taskbar to keep it always visible). Left-click opens the UI; right-click opens a menu with **Открыть BPM AI Studio**, **Открыть журнал сервера**, and **Остановить сервер и выйти**. The icon is restored automatically if Explorer restarts.
+
 ```powershell
 bpm-ai-studio.exe --background           # start hidden, do not open the browser
 bpm-ai-studio.exe --install-autostart    # enable auto-start for the current user (no admin required)
 bpm-ai-studio.exe --uninstall-autostart  # disable auto-start
 bpm-ai-studio.exe --shutdown             # gracefully stop the running server
+bpm-ai-studio.exe --no-tray              # run without the tray icon (tests/CI; or BPM_NO_TRAY=1)
 ```
 
 Server logs are written to `%LOCALAPPDATA%\BPM AI Studio\logs\server.log` (rotated to `server.old.log` above 5 MB). The Windows service implementation is a per-user background process rather than an SCM service, so it works with the user's own database and needs no account password. For normal use just leave it running; the UI lives at `http://127.0.0.1:3100/`.
+
+The application logo (`assets/bpm-ai-studio-logo.svg` / `.png`, multi-size `assets/bpm-ai-studio.ico`) is embedded into `bpm-ai-studio.exe`, used by the installer (`SetupIconFile`), shortcuts and the tray icon.
 
 ## Building from source
 
@@ -95,7 +100,7 @@ cargo build --release
 ISCC.exe installer\bpm_ai_studio.iss   # Inno Setup 7 → installer\output\BPM_AI_Studio_Setup_0.1.0.exe
 ```
 
-For `cargo` builds on Windows you need MinGW-w64 (e.g. `BrechtSanders.WinLibs.POSIX.UCRT`) on `PATH` or Visual Studio Build Tools.
+For `cargo` builds on Windows you need MinGW-w64 (e.g. `BrechtSanders.WinLibs.POSIX.UCRT`) on `PATH` (including `windres`, which embeds the application icon into the executable) or Visual Studio Build Tools. To regenerate the icon from `assets/bpm-ai-studio-logo.svg`, render it to PNG at several sizes and pack the PNG entries into `assets/bpm-ai-studio.ico` (16, 24, 32, 48, 64, 128, 256).
 
 ## License
 

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="48" y1="32" x2="472" y2="488" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6366F1"/>
+      <stop offset="0.52" stop-color="#4F46E5"/>
+      <stop offset="1" stop-color="#3730A3"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(132 108) rotate(48) scale(310 240)">
+      <stop stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mint" x1="358" y1="210" x2="358" y2="304" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A7F3D0"/>
+      <stop offset="1" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#glow)"/>
+  <rect x="26" y="26" width="460" height="460" rx="106" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="4"/>
+
+  <!-- start event -->
+  <circle cx="118" cy="256" r="36" fill="#FFFFFF"/>
+  <path d="M154 256H184" stroke="#FFFFFF" stroke-width="15" stroke-linecap="round"/>
+
+  <!-- task with text lines -->
+  <rect x="184" y="202" width="104" height="108" rx="26" fill="#FFFFFF"/>
+  <rect x="202" y="229" width="68" height="10" rx="5" fill="#4338CA" fill-opacity="0.9"/>
+  <rect x="202" y="251" width="48" height="10" rx="5" fill="#4F46E5" fill-opacity="0.62"/>
+  <rect x="202" y="273" width="60" height="10" rx="5" fill="#6366F1" fill-opacity="0.55"/>
+
+  <path d="M288 256H312" stroke="#FFFFFF" stroke-width="15" stroke-linecap="round"/>
+
+  <!-- exclusive gateway -->
+  <path d="M358 208L406 256L358 304L310 256L358 208Z" fill="url(#mint)"/>
+  <path d="M358 233L381 256L358 279L335 256L358 233Z" fill="#FFFFFF" fill-opacity="0.92"/>
+
+  <!-- branches to two end events -->
+  <path d="M406 256C424 256 420 172 430 172" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round"/>
+  <path d="M406 256C424 256 420 340 430 340" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="452" cy="172" r="27" fill="#FFFFFF"/>
+  <circle cx="452" cy="340" r="27" fill="#FFFFFF"/>
+</svg>

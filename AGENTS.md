@@ -166,7 +166,8 @@
 - **Порт:** `BPM_PORT` (1–65535), по умолчанию `3100`. Если порт уже занят работающим экземпляром, второй процесс не падает, а открывает существующий URL (в интерактивном режиме) и завершается.
 - **Браузер:** при успешном интерактивном старте автоматически открывается `http://127.0.0.1:<port>/` (под Windows — через `ShellExecuteW`, без консольного окна); отключение — `BPM_NO_BROWSER=1` (используется в тестах/CI) или флаг `--background`.
 - **Фоновая служба (Windows):** release-бинарник собирается как GUI-приложение (`#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`) — консольное окно не появляется и его нельзя случайно закрыть. Установщик прописывает автозапуск при входе пользователя в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`"...\bpm-ai-studio.exe" --background`); сборка из `%LOCALAPPDATA%` может включить его командой `bpm-ai-studio.exe --install-autostart`, выключить — `--uninstall-autostart`.
-- **CLI-флаги:** `--background` (запуск без браузера и без окна), `--open` (принудительно открыть браузер), `--install-autostart` / `--uninstall-autostart` (управление автозапуском HKCU Run), `--shutdown` (остановить запущенный экземпляр через локальный `POST /api/shutdown`; используется деинсталлятором и обновлением). Повторный запуск exe ярлыком при работающем сервере просто открывает браузер и завершается.
+- **CLI-флаги:** `--background` (запуск без браузера и без окна), `--open` (принудительно открыть браузер), `--install-autostart` / `--uninstall-autostart` (управление автозапуском HKCU Run), `--shutdown` (остановить запущенный экземпляр через локальный `POST /api/shutdown`; используется деинсталлятором и обновлением), `--no-tray` (не показывать значок в трее; также переменная `BPM_NO_TRAY=1` для тестов/CI). Повторный запуск exe ярлыком при работающем сервере просто открывает браузер и завершается.
+- **Значок в системном трее (Windows):** сервер создаёт скрытое окно класса `BpmAiStudioTrayWindow` и добавляет значок `Shell_NotifyIconW` (иконка из ресурса exe, ID 1; при перезапуске проводника восстанавливается по сообщению `TaskbarCreated`). Клик по значку открывает UI; контекстное меню: «Открыть BPM AI Studio», «Открыть журнал сервера», «Остановить сервер и выйти» (`watch`-канал завершения). Значок удаляется при остановке сервера. Сборка иконки: `assets/bpm-ai-studio-logo.svg` → PNG/ICO (`assets/bpm-ai-studio.ico`, 7 размеров 16–256), `src-tauri/build.rs` встраивает ресурс через `windres` (`1 ICON`), установщик использует `SetupIconFile`.
 - **Логи:** в фоновом режиме и в release-сборке под Windows — файл `%LOCALAPPDATA%\BPM AI Studio\logs\server.log` (ротация в `server.old.log` при размере > 5 МБ); в debug-сборке — консоль. `RUST_LOG` управляет уровнем логирования.
 
 ## 4. MCP-интерфейс (контракт для агентов)
@@ -712,8 +713,9 @@ CREATE TABLE fca_params (
 BPM AI Studio/
 ├── src-tauri/                    # Rust бэкенд
 │   ├── Cargo.toml
+│   ├── build.rs                  # Встраивание иконки exe в ресурсы (windres)
 │   ├── src/
-│   │   ├── main.rs               # Точка входа: axum, статика, порт, БД, браузер, /api/*, CLI фоновой службы и логирование
+│   │   ├── main.rs               # Точка входа: axum, статика, порт, БД, браузер, /api/*, CLI фоновой службы, логирование, трей
 │   │   ├── lib.rs                # Экспорт модулей для тестов
 │   │   ├── mcp_server.rs         # MCP: tools/list, tools/call, JSON-RPC 2.0
 │   │   ├── db/mod.rs             # SQLite схема, миграции (9 таблиц)
@@ -755,6 +757,7 @@ BPM AI Studio/
 │   │   └── icons.tsx             # SVG-иконки
 │   ├── stores/diagram.ts         # Zustand-хранилище диаграммы
 │   └── mcp_client/index.ts       # JSON-RPC клиент к /mcp, MCP_DISPLAY_ENDPOINT
+├── assets/                       # Логотип и иконка приложения: bpm-ai-studio-logo.svg/.png, bpm-ai-studio.ico
 ├── knowledge/                    # 9 статей (*.md с YAML frontmatter: 8 BPM CBOK + инициатива)
 ├── skills/                       # Скилы агентов (tireless-analyst/SKILL.md — протокол перебора вариантов)
 ├── examples/                     # Заготовка для примеров (пока .gitkeep)
@@ -839,7 +842,8 @@ BPM AI Studio/
 - **Качество кода:** `cargo fmt` применён; `cargo clippy --all-targets -- -D warnings` — 0 предупреждений; `cargo test` — 24 теста (8 unit: 4 парсера + 4 базы знаний; 12 интеграционных MCP в `src-tauri/tests/mcp_tests.rs`; 4 интеграционных UI API в `src-tauri/tests/api_tests.rs`, включая миграцию старой таблицы `elements` без `updated_at`) проходят; `npx tsc --noEmit` и `npm run build` проходят без ошибок.
 - **Проверка UI:** портативная раскладка (exe + www + knowledge + data) на порту 3210 проверена headless Edge через CDP: приветствие, создание процесса, добавление элементов, drag, resize, соединение с условием, валидация, анализ, база знаний, шаблоны, перезагрузка с восстановлением, drag-and-drop из палитры, навигация по разделам, реестр процессов с иерархией, оргструктура, ФСА с расчётом и редактирование длительности в инспекторе — без ошибок консоли. Перемещение элемента реальными событиями мыши (pointerdown → pointermove → pointerup) проверено: координаты сохраняются в БД, ошибок сохраняется 0. Также проверены CLI: `--shutdown`, `--install-autostart`, `--uninstall-autostart`, запись логов в файл.
 - **Исправление ошибки перетаскивания:** в старых БД отсутствовала колонка `elements.updated_at`, из-за чего `process.update_element` (и очистка ссылок при удалении) падали с `no such column: updated_at`, а фронтенд откатывал позицию. Миграция `ensure_column` добавляет колонку идемпотентно; покрыто тестом `legacy_elements_table_is_migrated_and_updates_work`.
-- **Установщик:** `installer/bpm_ai_studio.iss` (Inno Setup 7, `PrivilegesRequired=admin`, `CloseApplications=force`), результат — `installer/output/BPM_AI_Studio_Setup_0.1.0.exe`.
+- **Иконка и трей:** сгенерирован фирменный логотип `assets/bpm-ai-studio-logo.svg/.png` (индиго-градиент, стартовое событие, задача, шлюз-ромб с mint-акцентом, две ветки к конечным событиям) и мультиразмерный `assets/bpm-ai-studio.ico` (16, 24, 32, 48, 64, 128, 256). Иконка встроена в exe (`build.rs` → `windres`), используется установщиком (`SetupIconFile`), ярлыками и значком в системном трее. Проверено: скрытое окно `BpmAiStudioTrayWindow` создаётся, `Shell_NotifyIconW(NIM_ADD)` успешен, команда меню «Остановить сервер и выйти» корректно завершает процесс.
+- **Установщик:** `installer/bpm_ai_studio.iss` (Inno Setup 7, `PrivilegesRequired=admin`, `CloseApplications=force`, `SetupIconFile=..\assets\bpm-ai-studio.ico`, `UninstallDisplayIcon`), результат — `installer/output/BPM_AI_Studio_Setup_0.1.0.exe`.
 - **Документация:** `README.md` (английский), `AGENTS.md` (этот файл), `PROJECT_PLAN.md` (русский).
 
 **Известные ограничения (честно):**

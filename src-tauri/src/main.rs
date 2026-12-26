@@ -39,6 +39,8 @@ struct CliOptions {
     uninstall_autostart: bool,
     /// Остановить уже запущенный экземпляр сервера.
     shutdown: bool,
+    /// Не показывать значок в системном трее (для тестов/CI).
+    no_tray: bool,
 }
 
 fn parse_cli() -> CliOptions {
@@ -50,6 +52,7 @@ fn parse_cli() -> CliOptions {
             "--install-autostart" => options.install_autostart = true,
             "--uninstall-autostart" => options.uninstall_autostart = true,
             "--shutdown" | "--stop" => options.shutdown = true,
+            "--no-tray" => options.no_tray = true,
             _ => {}
         }
     }
@@ -101,6 +104,7 @@ async fn main() {
     info!("Static files served from: {}", static_dir);
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let tray_shutdown = shutdown_tx.clone();
     let app_state = AppServerState {
         app_state,
         mcp_server,
@@ -176,11 +180,22 @@ async fn main() {
         }
     }
 
+    // Значок в системном трее: открыть UI, открыть журнал, остановить сервер.
+    let tray = if cli.no_tray || is_env_truthy("BPM_NO_TRAY") {
+        None
+    } else {
+        tray::spawn(port, tray_shutdown)
+    };
+
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
         let _ = shutdown_rx.wait_for(|value| *value).await;
         info!("Получена команда завершения работы — сервер останавливается");
     });
-    if let Err(e) = server.await {
+    let result = server.await;
+    if let Some(tray) = tray {
+        tray.close();
+    }
+    if let Err(e) = result {
         tracing::error!("Server error: {}", e);
         std::process::exit(1);
     }
@@ -404,6 +419,320 @@ fn uninstall_autostart() -> Result<(), String> {
     Err("автозапуск поддерживается только в Windows".to_string())
 }
 
+/// Значок в системном трее Windows (Shell_NotifyIconW) с контекстным меню:
+/// открыть интерфейс, открыть журнал сервера, остановить сервер и выйти.
+#[cfg(target_os = "windows")]
+mod tray {
+    use super::{data_dir, open_with_shell, to_wide};
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::{Arc, OnceLock};
+    use tracing::{info, warn};
+    use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+        DispatchMessageW, GetCursorPos, GetMessageW, LoadCursorW, LoadIconW, PostMessageW,
+        PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
+        TrackPopupMenu, TranslateMessage, HICON, IDC_ARROW, IDI_APPLICATION, MF_SEPARATOR,
+        MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE,
+        WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+        WS_OVERLAPPED,
+    };
+
+    const TRAY_CLASS_NAME: &str = "BpmAiStudioTrayWindow";
+    const TRAY_WINDOW_TITLE: &str = "BPM AI Studio — MCP-сервер";
+    const TRAY_ICON_ID: u32 = 1;
+    const TRAY_RESOURCE_ID: u32 = 1;
+    const WM_TRAY_ICON: u32 = WM_APP + 1;
+    const IDM_OPEN: u32 = 1001;
+    const IDM_LOGS: u32 = 1002;
+    const IDM_STOP: u32 = 1003;
+
+    struct TrayContext {
+        shutdown: tokio::sync::watch::Sender<bool>,
+        url: String,
+        log_path: String,
+    }
+
+    static CONTEXT: OnceLock<TrayContext> = OnceLock::new();
+    static TRAY_TIP: OnceLock<String> = OnceLock::new();
+    static TASKBAR_CREATED_MESSAGE: OnceLock<u32> = OnceLock::new();
+
+    pub struct TrayHandle {
+        hwnd: Arc<AtomicIsize>,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl TrayHandle {
+        /// Закрывает скрытое окно значка (и удаляет значок из трея), дожидается потока.
+        pub fn close(mut self) {
+            let hwnd = self.hwnd.load(Ordering::SeqCst) as HWND;
+            if !hwnd.is_null() {
+                unsafe {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+            }
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+
+    /// Запускает поток со скрытым окном и значком в трее.
+    pub fn spawn(port: u16, shutdown: tokio::sync::watch::Sender<bool>) -> Option<TrayHandle> {
+        let url = format!("http://127.0.0.1:{}/", port);
+        let log_path = data_dir()
+            .join("logs")
+            .join("server.log")
+            .to_string_lossy()
+            .to_string();
+        let _ = CONTEXT.set(TrayContext {
+            shutdown,
+            url,
+            log_path,
+        });
+
+        let hwnd_slot = Arc::new(AtomicIsize::new(0));
+        let slot = hwnd_slot.clone();
+        let join = std::thread::Builder::new()
+            .name("bpm-ai-studio-tray".to_string())
+            .spawn(move || {
+                let hwnd = unsafe { create_tray_window() };
+                if hwnd.is_null() {
+                    warn!("Не удалось создать значок BPM AI Studio в системном трее");
+                    return;
+                }
+                slot.store(hwnd as isize, Ordering::SeqCst);
+                info!("Значок BPM AI Studio добавлен в системный трей");
+                unsafe { run_message_loop() };
+            })
+            .ok()?;
+        Some(TrayHandle {
+            hwnd: hwnd_slot,
+            join: Some(join),
+        })
+    }
+
+    unsafe fn load_tray_icon(hinstance: HINSTANCE) -> HICON {
+        let icon = LoadIconW(hinstance, TRAY_RESOURCE_ID as usize as *const u16);
+        if icon.is_null() {
+            LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+        } else {
+            icon
+        }
+    }
+
+    fn wide_fixed(destination: &mut [u16], text: &str) {
+        let mut index = 0;
+        for unit in text.encode_utf16() {
+            if index + 1 >= destination.len() {
+                break;
+            }
+            destination[index] = unit;
+            index += 1;
+        }
+        destination[index] = 0;
+    }
+
+    unsafe fn create_tray_window() -> HWND {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let class_name = to_wide(TRAY_CLASS_NAME);
+        let window_title = to_wide(TRAY_WINDOW_TITLE);
+
+        let window_class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(window_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: load_tray_icon(hinstance),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: load_tray_icon(hinstance),
+        };
+        RegisterClassExW(&window_class);
+
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            window_title.as_ptr(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            return hwnd;
+        }
+
+        let port = CONTEXT
+            .get()
+            .map(|context| context.url.trim_end_matches('/').to_string())
+            .and_then(|url| url.rsplit(':').next().map(str::to_string))
+            .unwrap_or_default();
+        let tip = if port.is_empty() {
+            "BPM AI Studio — MCP-сервер работает".to_string()
+        } else {
+            format!("BPM AI Studio — MCP-сервер работает (127.0.0.1:{port})")
+        };
+        let _ = TRAY_TIP.set(tip);
+        let taskbar_created = to_wide("TaskbarCreated");
+        let created_message = RegisterWindowMessageW(taskbar_created.as_ptr());
+        let _ = TASKBAR_CREATED_MESSAGE.set(created_message);
+
+        if !add_tray_icon(hwnd, hinstance) {
+            warn!(
+                "Shell_NotifyIconW(NIM_ADD) не удался — значок в трее будет добавлен после запуска проводника"
+            );
+        }
+        hwnd
+    }
+
+    /// Добавляет значок в системный трей (также вызывается заново при перезапуске проводника).
+    unsafe fn add_tray_icon(hwnd: HWND, hinstance: HINSTANCE) -> bool {
+        let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+        data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = hwnd;
+        data.uID = TRAY_ICON_ID;
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        data.uCallbackMessage = WM_TRAY_ICON;
+        data.hIcon = load_tray_icon(hinstance);
+        if let Some(tip) = TRAY_TIP.get() {
+            wide_fixed(&mut data.szTip, tip);
+        }
+        Shell_NotifyIconW(NIM_ADD, &data) != 0
+    }
+
+    unsafe fn open_url() {
+        if let Some(context) = CONTEXT.get() {
+            if let Err(error) = open_with_shell(&context.url) {
+                warn!("Не удалось открыть интерфейс из трея: {error}");
+            }
+        }
+    }
+
+    unsafe fn open_log_file() {
+        if let Some(context) = CONTEXT.get() {
+            let _ = open_with_shell(&context.log_path);
+        }
+    }
+
+    unsafe fn show_context_menu(hwnd: HWND) {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let open_label = to_wide("Открыть BPM AI Studio");
+        let logs_label = to_wide("Открыть журнал сервера");
+        let stop_label = to_wide("Остановить сервер и выйти");
+        AppendMenuW(menu, MF_STRING, IDM_OPEN as usize, open_label.as_ptr());
+        AppendMenuW(menu, MF_STRING, IDM_LOGS as usize, logs_label.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(menu, MF_STRING, IDM_STOP as usize, stop_label.as_ptr());
+
+        let mut point = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut point);
+        SetForegroundWindow(hwnd);
+        TrackPopupMenu(
+            menu,
+            TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_BOTTOMALIGN,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+    }
+
+    unsafe extern "system" fn window_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if let Some(&taskbar_created) = TASKBAR_CREATED_MESSAGE.get() {
+            if taskbar_created != 0 && message == taskbar_created {
+                // Проводник перезапустился — возвращаем значок в трей.
+                let hinstance = GetModuleHandleW(std::ptr::null());
+                let _ = add_tray_icon(hwnd, hinstance);
+                return 0;
+            }
+        }
+        match message {
+            WM_TRAY_ICON => {
+                match (lparam as u32) & 0xFFFF {
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => open_url(),
+                    WM_RBUTTONUP => show_context_menu(hwnd),
+                    _ => {}
+                }
+                0
+            }
+            WM_COMMAND => {
+                match (wparam & 0xFFFF) as u32 {
+                    IDM_OPEN => open_url(),
+                    IDM_LOGS => open_log_file(),
+                    IDM_STOP => {
+                        if let Some(context) = CONTEXT.get() {
+                            info!("Остановка сервера из меню в трее");
+                            let _ = context.shutdown.send(true);
+                        }
+                    }
+                    _ => {}
+                }
+                0
+            }
+            WM_CLOSE => {
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+                data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                data.hWnd = hwnd;
+                data.uID = TRAY_ICON_ID;
+                Shell_NotifyIconW(NIM_DELETE, &data);
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
+    }
+
+    unsafe fn run_message_loop() {
+        let mut message: MSG = std::mem::zeroed();
+        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod tray {
+    pub struct TrayHandle;
+
+    impl TrayHandle {
+        pub fn close(self) {}
+    }
+
+    pub fn spawn(_port: u16, _shutdown: tokio::sync::watch::Sender<bool>) -> Option<TrayHandle> {
+        None
+    }
+}
+
 fn is_env_truthy(name: &str) -> bool {
     match std::env::var(name) {
         Ok(value) => matches!(
@@ -563,21 +892,26 @@ struct AppServerState {
 }
 
 /// Открытие URL в браузере по умолчанию.
-/// Под Windows используется ShellExecuteW, чтобы не создавать консольное окно.
 fn open_browser(url: &str) -> Result<(), Box<dyn std::error::Error>> {
     info!("Opening browser: {}", url);
+    open_with_shell(url)
+}
+
+/// Открывает URL или файл системным приложением.
+/// Под Windows используется ShellExecuteW, чтобы не создавать консольное окно.
+fn open_with_shell(target: &str) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
         let operation = to_wide("open");
-        let target = to_wide(url);
+        let target_wide = to_wide(target);
         let result = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
                 operation.as_ptr(),
-                target.as_ptr(),
+                target_wide.as_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),
                 SW_SHOWNORMAL,
@@ -597,7 +931,7 @@ fn open_browser(url: &str) -> Result<(), Box<dyn std::error::Error>> {
         } else {
             "xdg-open"
         };
-        std::process::Command::new(opener).arg(url).spawn()?;
+        std::process::Command::new(opener).arg(target).spawn()?;
         Ok(())
     }
 }
