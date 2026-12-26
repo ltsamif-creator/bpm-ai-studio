@@ -23,7 +23,8 @@ Business analysis is not about drawing boxes. It is about understanding how work
 
 ## What BPMN AI Studio does
 
-- **Visual BPMN 2.0 editor** — drag-and-drop process modeling on a canvas (IDEF0 build/refine/link tools are available on the backend; a visual IDEF0 editor is on the roadmap)
+- **Visual BPMN 2.0 editor** — drag-and-drop process modeling on a canvas, multi-selection (Shift/Ctrl+click or marquee rectangle), group move/delete, and mouse resizing for every element type including XOR/AND/OR gateways and events (IDEF0 build/refine/link tools are available on the backend; a visual IDEF0 editor is on the roadmap)
+- **Interview-first agent skill** — `skills/interview-first/SKILL.md` requires AI agents to interview the analyst about the process, its environment, roles, data, metrics, assumptions, FCA needs and links to other processes before creating or changing any diagram
 - **Built-in MCP server** — connect any AI agent (Claude, Cursor, OpenCode, your own) to create diagrams, ask clarifying questions, find bottlenecks, and export BPMN 2.0 XML — all through a local JSON-RPC 2.0 interface on `127.0.0.1:3100`
 - **Process registry and hierarchy** — search, open, rename and delete processes; combine them into a multi-level structure with Call Activity links and a call tree
 - **Organizational structure and functional cost analysis (FCA / ABC)** — departments, positions and hourly rates feed a BPM CBOK Chapter 7 report: labor cost and effort per instance and per month, FTE, VA/BVA/NVA shares, breakdowns by position, department and process, and roll-up of child processes

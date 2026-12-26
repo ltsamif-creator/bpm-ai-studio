@@ -244,7 +244,7 @@ export default function App() {
   const [isChecking, setIsChecking] = useState(true);
   const [viewMode, setViewMode] = useState<ViewMode>('canvas');
   const [tool, setTool] = useState<CanvasTool>('select');
-  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [selectedElementIds, setSelectedElementIds] = useState<string[]>([]);
   const [selectedFlowId, setSelectedFlowId] = useState<string | null>(null);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
   const [pendingConnect, setPendingConnect] = useState<PendingConnect | null>(null);
@@ -355,7 +355,7 @@ export default function App() {
         normalizeElements(data.elements),
         normalizeFlows(data.flows)
       );
-      setSelectedElementId(null);
+      setSelectedElementIds([]);
       setSelectedFlowId(null);
       setConnectSourceId(null);
       setPendingConnect(null);
@@ -395,7 +395,7 @@ export default function App() {
     const list = await refreshReferenceData();
     if (list && diagramId && !list.some((item) => item.diagramId === diagramId)) {
       clearDiagram();
-      setSelectedElementId(null);
+      setSelectedElementIds([]);
       setSelectedFlowId(null);
       setConnectSourceId(null);
       setPendingConnect(null);
@@ -444,14 +444,26 @@ export default function App() {
 
   /* ------------------------------ Выделение ------------------------------- */
 
-  const handleSelectElement = useCallback((id: string | null) => {
-    setSelectedElementId(id);
-    if (id) setSelectedFlowId(null);
+  const handleSelectElement = useCallback((id: string | null, additive = false) => {
+    if (id === null) {
+      setSelectedElementIds([]);
+      return;
+    }
+    setSelectedElementIds((current) => {
+      if (!additive) return [id];
+      return current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
+    });
+    setSelectedFlowId(null);
+  }, []);
+
+  const handleSelectElements = useCallback((ids: string[]) => {
+    setSelectedElementIds(ids);
+    if (ids.length > 0) setSelectedFlowId(null);
   }, []);
 
   const handleSelectFlow = useCallback((id: string | null) => {
     setSelectedFlowId(id);
-    if (id) setSelectedElementId(null);
+    if (id) setSelectedElementIds([]);
   }, []);
 
   const handleToolChange = useCallback((next: CanvasTool) => {
@@ -539,7 +551,7 @@ export default function App() {
 
       setDiagram(newDiagramId, newProcessId, procName, newElements, newFlows);
       const taskElement = newElements.find((el) => el.elementType === 'task') || newElements[0];
-      setSelectedElementId(taskElement?.id ?? null);
+      setSelectedElementIds(taskElement ? [taskElement.id] : []);
       setSelectedFlowId(null);
       setConnectSourceId(null);
       setPendingConnect(null);
@@ -563,7 +575,7 @@ export default function App() {
     for (const element of seeded.elements) addElement(element);
     for (const flow of seeded.flows) addFlow(flow);
     const taskElement = seeded.elements.find((el) => el.elementType === 'task') || seeded.elements[0];
-    setSelectedElementId(taskElement?.id ?? null);
+    setSelectedElementIds(taskElement ? [taskElement.id] : []);
     setSelectedFlowId(null);
     setTool('select');
     setStale(true);
@@ -663,7 +675,7 @@ export default function App() {
         parentId: null,
         properties: {},
       });
-      setSelectedElementId(newId);
+      setSelectedElementIds([newId]);
       setSelectedFlowId(null);
       setConnectSourceId(null);
       setTool('select');
@@ -728,21 +740,46 @@ export default function App() {
     [diagramId, elements, updateElement, call, pushToast]
   );
 
-  const handleMoveElement = useCallback(
-    async (id: string, x: number, y: number) => {
+  const handleMoveElements = useCallback(
+    async (moves: Array<{ id: string; x: number; y: number }>) => {
       if (!diagramId) return;
-      const previous = elements.find((element) => element.id === id);
-      if (!previous || (previous.x === x && previous.y === y)) return;
-      updateElement(id, { x, y });
+      const changed = moves
+        .map((move) => {
+          const previous = elements.find((element) => element.id === move.id);
+          return previous && (previous.x !== move.x || previous.y !== move.y)
+            ? { ...move, previousX: previous.x, previousY: previous.y }
+            : null;
+        })
+        .filter((move): move is NonNullable<typeof move> => move !== null);
+      if (changed.length === 0) return;
+
+      for (const move of changed) updateElement(move.id, { x: move.x, y: move.y });
       setStale(true);
-      const res = await call(
-        'process.update_element',
-        { diagramId, elementId: id, patch: { x, y } },
-        { silent: true }
+
+      const results = await Promise.all(
+        changed.map((move) =>
+          call(
+            'process.update_element',
+            { diagramId, elementId: move.id, patch: { x: move.x, y: move.y } },
+            { silent: true }
+          )
+        )
       );
-      if (!res.ok) {
-        updateElement(id, { x: previous.x, y: previous.y });
-        pushToast('error', res.error || 'Не удалось переместить элемент');
+
+      let firstError: string | null = null;
+      results.forEach((res, index) => {
+        if (res.ok) return;
+        const move = changed[index];
+        updateElement(move.id, { x: move.previousX, y: move.previousY });
+        if (!firstError) firstError = res.error || null;
+      });
+      if (firstError) {
+        pushToast(
+          'error',
+          changed.length > 1
+            ? `Не удалось переместить часть элементов: ${firstError}`
+            : firstError || 'Не удалось переместить элемент'
+        );
       }
     },
     [diagramId, elements, updateElement, call, pushToast]
@@ -791,7 +828,7 @@ export default function App() {
       const newId = typeof res.data?.elementId === 'string' ? res.data.elementId : '';
       if (!res.ok || !newId) return;
       addElement({ ...element, id: newId, name: newName, x, y, properties: { ...element.properties } });
-      setSelectedElementId(newId);
+      setSelectedElementIds([newId]);
       setSelectedFlowId(null);
       setTool('select');
       setStale(true);
@@ -800,36 +837,63 @@ export default function App() {
     [diagramId, call, addElement, pushToast]
   );
 
-  const handleDeleteElement = useCallback(
-    async (element: DiagramElement) => {
-      if (!diagramId) return;
-      const relatedFlows = flows.filter(
-        (flow) => flow.sourceId === element.id || flow.targetId === element.id
+  const handleDeleteElements = useCallback(
+    async (targets: DiagramElement[]) => {
+      if (!diagramId || targets.length === 0) return;
+      const results = await Promise.all(
+        targets.map((element) =>
+          call('process.delete_element', { diagramId, elementId: element.id })
+        )
       );
-      const res = await call('process.delete_element', { diagramId, elementId: element.id });
-      if (!res.ok) return;
+      const deleted = targets.filter((_, index) => results[index].ok);
+      if (deleted.length === 0) return;
+      for (const element of deleted) deleteElement(element.id);
 
-      deleteElement(element.id);
-      setSelectedElementId((current) => (current === element.id ? null : current));
-      if (selectedFlowId && relatedFlows.some((flow) => flow.id === selectedFlowId)) {
+      const deletedIds = new Set(deleted.map((element) => element.id));
+      setSelectedElementIds((current) => current.filter((id) => !deletedIds.has(id)));
+      const removedFlowIds = new Set(
+        flows
+          .filter((flow) => deletedIds.has(flow.sourceId) || deletedIds.has(flow.targetId))
+          .map((flow) => flow.id)
+      );
+      if (selectedFlowId && removedFlowIds.has(selectedFlowId)) {
         setSelectedFlowId(null);
       }
-      setConnectSourceId((current) => (current === element.id ? null : current));
+      setConnectSourceId((current) => (current && deletedIds.has(current) ? null : current));
       setPendingConnect((current) =>
-        current && (current.sourceId === element.id || current.targetId === element.id)
+        current && (deletedIds.has(current.sourceId) || deletedIds.has(current.targetId))
           ? null
           : current
       );
       setStale(true);
-      const label = element.name || elementTypeLabel(element.elementType);
-      pushToast(
-        'info',
-        relatedFlows.length > 0
-          ? `Элемент «${label}» удалён вместе со связанными потоками (${relatedFlows.length})`
-          : `Элемент «${label}» удалён`
-      );
+
+      if (deleted.length === 1) {
+        const element = deleted[0];
+        const label = element.name || elementTypeLabel(element.elementType);
+        const relatedCount = flows.filter(
+          (flow) => flow.sourceId === element.id || flow.targetId === element.id
+        ).length;
+        pushToast(
+          'info',
+          relatedCount > 0
+            ? `Элемент «${label}» удалён вместе со связанными потоками (${relatedCount})`
+            : `Элемент «${label}» удалён`
+        );
+      } else {
+        pushToast(
+          'info',
+          `Удалено элементов: ${deleted.length}, связанных потоков: ${removedFlowIds.size}`
+        );
+      }
     },
     [diagramId, flows, selectedFlowId, call, deleteElement, pushToast]
+  );
+
+  const handleDeleteElement = useCallback(
+    async (element: DiagramElement) => {
+      await handleDeleteElements([element]);
+    },
+    [handleDeleteElements]
   );
 
   /* ------------------------------- Потоки --------------------------------- */
@@ -887,7 +951,7 @@ export default function App() {
       };
       addFlow(flow);
       setSelectedFlowId(flowId);
-      setSelectedElementId(null);
+      setSelectedElementIds([]);
       setConnectSourceId(null);
       setPendingConnect(null);
       setTool('select');
@@ -963,7 +1027,7 @@ export default function App() {
         return;
       }
       setViewMode('canvas');
-      setSelectedElementId(id);
+      setSelectedElementIds([id]);
       setSelectedFlowId(null);
       setTool('select');
       setConnectSourceId(null);
@@ -1019,18 +1083,18 @@ export default function App() {
         } else if (tool === 'connect') {
           setTool('select');
         } else {
-          setSelectedElementId(null);
+          setSelectedElementIds([]);
           setSelectedFlowId(null);
         }
         return;
       }
 
       if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (selectedElementId) {
-          const element = elements.find((item) => item.id === selectedElementId);
-          if (element) {
+        if (selectedElementIds.length > 0) {
+          const targets = elements.filter((item) => selectedElementIds.includes(item.id));
+          if (targets.length > 0) {
             event.preventDefault();
-            void handleDeleteElement(element);
+            void handleDeleteElements(targets);
           }
         } else if (selectedFlowId) {
           event.preventDefault();
@@ -1073,23 +1137,24 @@ export default function App() {
     viewMode,
     tool,
     connectSourceId,
-    selectedElementId,
+    selectedElementIds,
     selectedFlowId,
     elements,
-    handleDeleteElement,
+    handleDeleteElements,
     pushToast,
   ]);
 
   /* -------------------------------- Render -------------------------------- */
 
-  const selectedElement = selectedElementId
-    ? elements.find((element) => element.id === selectedElementId) || null
-    : null;
-  const selectedLabel = selectedElement
-    ? selectedElement.name || elementTypeLabel(selectedElement.elementType)
-    : selectedFlowId
-      ? 'Поток'
-      : null;
+  const selectedElements = elements.filter((element) => selectedElementIds.includes(element.id));
+  const selectedLabel =
+    selectedElements.length > 1
+      ? `Выбрано: ${selectedElements.length}`
+      : selectedElements.length === 1
+        ? selectedElements[0].name || elementTypeLabel(selectedElements[0].elementType)
+        : selectedFlowId
+          ? 'Поток'
+          : null;
 
   return (
     <div className="app">
@@ -1314,13 +1379,14 @@ export default function App() {
                   flows={flows}
                   diagramId={diagramId}
                   tool={tool}
-                  selectedElementId={selectedElementId}
+                  selectedElementIds={selectedElementIds}
                   selectedFlowId={selectedFlowId}
                   connectSourceId={connectSourceId}
                   onToolChange={handleToolChange}
                   onSelectElement={handleSelectElement}
+                  onSelectElements={handleSelectElements}
                   onSelectFlow={handleSelectFlow}
-                  onMoveElement={handleMoveElement}
+                  onMoveElements={handleMoveElements}
                   onResizeElement={handleResizeElement}
                   onDropElement={handleDropElement}
                   onConnectPick={handleConnectPick}
@@ -1368,7 +1434,7 @@ export default function App() {
               diagramId={diagramId}
               elements={elements}
               flows={flows}
-              selectedElementId={selectedElementId}
+              selectedElementIds={selectedElementIds}
               selectedFlowId={selectedFlowId}
               validation={validation}
               analysis={analysis}
@@ -1377,6 +1443,9 @@ export default function App() {
               onUpdateElement={handleUpdateElement}
               onDeleteElement={(element) => {
                 void handleDeleteElement(element);
+              }}
+              onDeleteElements={(targets) => {
+                void handleDeleteElements(targets);
               }}
               onDuplicateElement={(element) => {
                 void handleDuplicateElement(element);

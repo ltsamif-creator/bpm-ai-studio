@@ -14,6 +14,7 @@ import {
   CheckCircleIcon,
   CopyIcon,
   DuplicateIcon,
+  LayersIcon,
   LightbulbIcon,
   PaletteIcon,
   TrashIcon,
@@ -28,7 +29,7 @@ interface PropertiesPanelProps {
   diagramId: string | null;
   elements: DiagramElement[];
   flows: DiagramFlow[];
-  selectedElementId: string | null;
+  selectedElementIds: string[];
   selectedFlowId: string | null;
   validation: ValidationResult | null;
   analysis: AnalysisResult | null;
@@ -36,6 +37,7 @@ interface PropertiesPanelProps {
   processes: ProcessInfo[];
   onUpdateElement: (id: string, patch: ElementPatch) => void;
   onDeleteElement: (element: DiagramElement) => void;
+  onDeleteElements: (elements: DiagramElement[]) => void;
   onDuplicateElement: (element: DiagramElement) => void;
   onSelectElement: (id: string | null) => void;
   onSelectFlow: (id: string | null) => void;
@@ -47,7 +49,7 @@ export default function PropertiesPanel({
   diagramId,
   elements,
   flows,
-  selectedElementId,
+  selectedElementIds,
   selectedFlowId,
   validation,
   analysis,
@@ -55,14 +57,15 @@ export default function PropertiesPanel({
   processes,
   onUpdateElement,
   onDeleteElement,
+  onDeleteElements,
   onDuplicateElement,
   onSelectElement,
   onSelectFlow,
   onSeedStarter,
 }: PropertiesPanelProps) {
-  const element = selectedElementId
-    ? elements.find((item) => item.id === selectedElementId) || null
-    : null;
+  const selectedElements = elements.filter((item) => selectedElementIds.includes(item.id));
+  const element = selectedElements.length === 1 ? selectedElements[0] : null;
+  const multiSelection = selectedElements.length > 1 ? selectedElements : null;
   const flow = selectedFlowId ? flows.find((item) => item.id === selectedFlowId) || null : null;
 
   return (
@@ -70,12 +73,23 @@ export default function PropertiesPanel({
       <div className="panel-heading">
         <span className="panel-heading-title">Инспектор</span>
         {element && <span className="panel-heading-hint">{elementTypeLabel(element.elementType)}</span>}
-        {flow && !element && <span className="panel-heading-hint">Поток</span>}
-        {!element && !flow && <span className="panel-heading-hint">Обзор</span>}
+        {multiSelection && (
+          <span className="panel-heading-hint">Выбрано: {multiSelection.length}</span>
+        )}
+        {flow && !element && !multiSelection && <span className="panel-heading-hint">Поток</span>}
+        {!element && !multiSelection && !flow && (
+          <span className="panel-heading-hint">Обзор</span>
+        )}
       </div>
 
       <div className="inspector-scroll">
-        {element ? (
+        {multiSelection ? (
+          <MultiSelectionView
+            elements={multiSelection}
+            onSelectElement={(id) => onSelectElement(id)}
+            onDelete={() => onDeleteElements(multiSelection)}
+          />
+        ) : element ? (
           <ElementEditor
             key={element.id}
             element={element}
@@ -115,6 +129,66 @@ export default function PropertiesPanel({
         )}
       </div>
     </div>
+  );
+}
+
+/* ------------------------------ Множественное выделение --------------------- */
+
+function MultiSelectionView({
+  elements,
+  onSelectElement,
+  onDelete,
+}: {
+  elements: DiagramElement[];
+  onSelectElement: (id: string) => void;
+  onDelete: () => void;
+}) {
+  return (
+    <>
+      <div className="inspector-hero">
+        <div className="inspector-hero-icon">
+          <LayersIcon size={18} />
+        </div>
+        <div className="inspector-hero-text">
+          <div className="inspector-hero-title">Выбрано элементов: {elements.length}</div>
+          <div className="inspector-hero-subtitle">
+            Потяните любой выделенный элемент, чтобы переместить всю группу. Shift+клик добавляет или
+            исключает элемент, а рамка на пустом месте холста выделяет несколько элементов сразу.
+          </div>
+        </div>
+      </div>
+
+      <div className="inspector-section">
+        <div className="section-caption">Состав выделения</div>
+        <div className="multi-select-list">
+          {elements.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="multi-select-item"
+              onClick={() => onSelectElement(item.id)}
+              title="Оставить выбранным только этот элемент"
+            >
+              <span className="multi-select-item-name">
+                {item.name || elementTypeLabel(item.elementType)}
+              </span>
+              <span className="multi-select-item-type">{elementTypeLabel(item.elementType)}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="inspector-section">
+        <div className="section-caption">Действия с группой</div>
+        <button type="button" className="btn btn-danger-soft btn-sm" onClick={onDelete}>
+          <TrashIcon size={15} />
+          Удалить выбранные ({elements.length})
+        </button>
+        <span className="field-hint">
+          Клавиша Delete также удаляет все выбранные элементы вместе со связанными потоками.
+        </span>
+      </div>
+    </>
   );
 }
 
@@ -799,15 +873,18 @@ function DiagramOverview({
           <ShortcutRow keys="V" label="Выделение и перемещение" />
           <ShortcutRow keys="H" label="Панорама холста" />
           <ShortcutRow keys="C" label="Соединить элементы" />
-          <ShortcutRow keys="Delete" label="Удалить элемент" />
+          <ShortcutRow keys="Shift+клик" label="Добавить элемент к выделению" />
+          <ShortcutRow keys="Рамка" label="Выделить несколько элементов" />
+          <ShortcutRow keys="Delete" label="Удалить выбранные элементы" />
           <ShortcutRow keys="Esc" label="Снять выделение / отмена" />
           <ShortcutRow keys="Колесо" label="Масштаб холста" />
         </div>
       </div>
 
       <div className="inspector-footnote">
-        Совет: перетаскивайте элементы палитры прямо на холст. Потяните за маркеры по углам,
-        чтобы изменить размер выбранного элемента.
+        Совет: перетаскивайте элементы палитры прямо на холст. Потяните за любой из маркеров, чтобы
+        изменить размер элемента (шлюзы и события сохраняют квадратные пропорции). Несколько
+        элементов выделяются Shift+кликом или рамкой на пустом месте холста и перемещаются вместе.
       </div>
     </div>
   );

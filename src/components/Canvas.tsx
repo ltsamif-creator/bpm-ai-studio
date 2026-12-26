@@ -40,18 +40,25 @@ export interface CanvasHandle {
   focusElement: (id: string) => void;
 }
 
+export interface ElementMove {
+  id: string;
+  x: number;
+  y: number;
+}
+
 interface CanvasProps {
   elements: DiagramElement[];
   flows: DiagramFlow[];
   diagramId: string;
   tool: CanvasTool;
-  selectedElementId: string | null;
+  selectedElementIds: string[];
   selectedFlowId: string | null;
   connectSourceId: string | null;
   onToolChange: (tool: CanvasTool) => void;
-  onSelectElement: (id: string | null) => void;
+  onSelectElement: (id: string | null, additive?: boolean) => void;
+  onSelectElements: (ids: string[]) => void;
   onSelectFlow: (id: string | null) => void;
-  onMoveElement: (id: string, x: number, y: number) => void;
+  onMoveElements: (moves: ElementMove[]) => void;
   onResizeElement: (
     id: string,
     patch: { x: number; y: number; width: number; height: number }
@@ -75,6 +82,19 @@ interface DragPreview {
   height: number;
 }
 
+interface MoveMember {
+  id: string;
+  origX: number;
+  origY: number;
+}
+
+interface MarqueeRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
 type Interaction =
   | {
       kind: 'pan';
@@ -85,12 +105,23 @@ type Interaction =
       deselectOnClick: boolean;
     }
   | {
+      kind: 'marquee';
+      startClientX: number;
+      startClientY: number;
+      startWorldX: number;
+      startWorldY: number;
+      additive: boolean;
+      initialIds: string[];
+    }
+  | {
       kind: 'move';
       id: string;
       startClientX: number;
       startClientY: number;
       origX: number;
       origY: number;
+      members: MoveMember[];
+      collapseOnClick: boolean;
     }
   | {
       kind: 'resize';
@@ -112,8 +143,17 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function isResizable(type: string): boolean {
-  return !isEventType(type) && !isGatewayType(type);
+function isSquareShape(type: string): boolean {
+  return isEventType(type) || isGatewayType(type);
+}
+
+function normalizeRect(x1: number, y1: number, x2: number, y2: number): MarqueeRect {
+  return {
+    x1: Math.min(x1, x2),
+    y1: Math.min(y1, y2),
+    x2: Math.max(x1, x2),
+    y2: Math.max(y1, y2),
+  };
 }
 
 function getSelectionRadius(type: string, w: number, h: number): number {
@@ -130,13 +170,14 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     flows,
     diagramId,
     tool,
-    selectedElementId,
+    selectedElementIds,
     selectedFlowId,
     connectSourceId,
     onToolChange,
     onSelectElement,
+    onSelectElements,
     onSelectFlow,
-    onMoveElement,
+    onMoveElements,
     onResizeElement,
     onDropElement,
     onConnectPick,
@@ -149,8 +190,9 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
   const viewportRef = useRef(viewport);
   const [interaction, setInteraction] = useState<Interaction | null>(null);
   const interactionRef = useRef<Interaction | null>(null);
-  const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
-  const dragPreviewRef = useRef<DragPreview | null>(null);
+  const [dragPreviews, setDragPreviews] = useState<DragPreview[] | null>(null);
+  const dragPreviewsRef = useRef<DragPreview[] | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<MarqueeRect | null>(null);
   const [isPanning, setIsPanning] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const [hoverWorld, setHoverWorld] = useState<{ x: number; y: number } | null>(null);
@@ -159,6 +201,8 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
 
   const elementsRef = useRef(elements);
   elementsRef.current = elements;
+  const selectedIdsRef = useRef(selectedElementIds);
+  selectedIdsRef.current = selectedElementIds;
 
   const applyViewport = useCallback((next: Viewport) => {
     viewportRef.current = next;
@@ -341,18 +385,29 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
       const dx = dxClient / vp.zoom;
       const dy = dyClient / vp.zoom;
 
+      if (current.kind === 'marquee') {
+        if (!moved && Math.hypot(dxClient, dyClient) < 3) return;
+        moved = true;
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const endX = (event.clientX - rect.left - vp.x) / vp.zoom;
+        const endY = (event.clientY - rect.top - vp.y) / vp.zoom;
+        setMarqueeRect(normalizeRect(current.startWorldX, current.startWorldY, endX, endY));
+        return;
+      }
+
       if (current.kind === 'move') {
         if (!moved && Math.hypot(dxClient, dyClient) < 3) return;
         moved = true;
-        const preview: DragPreview = {
-          id: current.id,
-          x: Math.round(current.origX + dx),
-          y: Math.round(current.origY + dy),
+        const previews: DragPreview[] = current.members.map((member) => ({
+          id: member.id,
+          x: Math.round(member.origX + dx),
+          y: Math.round(member.origY + dy),
           width: 0,
           height: 0,
-        };
-        dragPreviewRef.current = preview;
-        setDragPreview(preview);
+        }));
+        dragPreviewsRef.current = previews;
+        setDragPreviews(previews);
         return;
       }
 
@@ -360,9 +415,10 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
         moved = true;
         const item = elementsRef.current.find((e) => e.id === current.id);
         if (!item) return;
+        const square = isSquareShape(item.elementType);
         const meta = getElementMeta(item.elementType);
-        const minW = Math.min(meta.width, 100);
-        const minH = Math.min(meta.height, 52);
+        const minW = square ? 32 : Math.min(meta.width, 100);
+        const minH = square ? 32 : Math.min(meta.height, 52);
         let x = current.origX;
         let y = current.origY;
         let width = current.origW;
@@ -379,6 +435,19 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
           height = Math.max(minH, current.origH - dy);
           y = current.origY + (current.origH - height);
         }
+
+        // События и шлюзы сохраняют квадратные пропорции (круг/ромб),
+        // остальные элементы (задачи, контейнеры, артефакты) масштабируются свободно.
+        if (square) {
+          const size = Math.max(width, height, 32);
+          if (h.includes('w')) x = current.origX + current.origW - size;
+          else if (!h.includes('e')) x = current.origX + (current.origW - size) / 2;
+          if (h.includes('n')) y = current.origY + current.origH - size;
+          else if (!h.includes('s')) y = current.origY + (current.origH - size) / 2;
+          width = size;
+          height = size;
+        }
+
         const preview: DragPreview = {
           id: current.id,
           x: Math.round(x),
@@ -386,8 +455,8 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
           width: Math.round(width),
           height: Math.round(height),
         };
-        dragPreviewRef.current = preview;
-        setDragPreview(preview);
+        dragPreviewsRef.current = [preview];
+        setDragPreviews([preview]);
       }
     };
 
@@ -416,37 +485,67 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
         return;
       }
 
-      if (current.kind === 'move') {
-        const preview = dragPreviewRef.current;
-        dragPreviewRef.current = null;
-        setDragPreview(null);
-        if (!moved) return;
-        if (preview) {
-          onMoveElement(
-            current.id,
-            Math.round(current.origX + dx),
-            Math.round(current.origY + dy)
-          );
-        } else {
-          onMoveElement(
-            current.id,
-            Math.round(current.origX + dx),
-            Math.round(current.origY + dy)
-          );
+      if (current.kind === 'marquee') {
+        setMarqueeRect(null);
+        if (!moved) {
+          if (!current.additive) {
+            onSelectElement(null);
+            onSelectFlow(null);
+          }
+          return;
         }
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const endX = (event.clientX - rect.left - vp.x) / vp.zoom;
+        const endY = (event.clientY - rect.top - vp.y) / vp.zoom;
+        const box = normalizeRect(current.startWorldX, current.startWorldY, endX, endY);
+        const hits = elementsRef.current
+          .filter(
+            (item) =>
+              !(
+                item.x > box.x2 ||
+                item.x + item.width < box.x1 ||
+                item.y > box.y2 ||
+                item.y + item.height < box.y1
+              )
+          )
+          .map((item) => item.id);
+        const nextIds = current.additive
+          ? Array.from(new Set([...current.initialIds, ...hits]))
+          : hits;
+        onSelectElements(nextIds);
+        if (nextIds.length > 0) onSelectFlow(null);
+        return;
+      }
+
+      if (current.kind === 'move') {
+        dragPreviewsRef.current = null;
+        setDragPreviews(null);
+        if (!moved) {
+          if (current.collapseOnClick) onSelectElement(current.id);
+          return;
+        }
+        const moves = current.members.map((member) => ({
+          id: member.id,
+          x: Math.round(member.origX + dx),
+          y: Math.round(member.origY + dy),
+        }));
+        onMoveElements(moves);
         return;
       }
 
       if (current.kind === 'resize') {
-        const preview = dragPreviewRef.current;
-        dragPreviewRef.current = null;
-        setDragPreview(null);
+        const previews = dragPreviewsRef.current;
+        dragPreviewsRef.current = null;
+        setDragPreviews(null);
+        const preview = previews?.[0];
         if (!moved || !preview) return;
-        const width = Math.max(preview.width, 1);
-        const height = Math.max(preview.height, 1);
-        const x = preview.x;
-        const y = preview.y;
-        onResizeElement(current.id, { x, y, width, height });
+        onResizeElement(current.id, {
+          x: preview.x,
+          y: preview.y,
+          width: Math.max(preview.width, 1),
+          height: Math.max(preview.height, 1),
+        });
       }
     };
 
@@ -483,12 +582,24 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     if (target.closest('[data-element-id], [data-flow-id], .canvas-toolbar, button')) {
       return;
     }
-    if (event.button === 1 || tool === 'hand') {
+    if (event.button === 1 || tool === 'hand' || tool === 'connect') {
       startPan(event);
       return;
     }
-    if (event.button === 0) {
-      startPan(event);
+    if (event.button === 0 && tool === 'select') {
+      // Рамка выделения на пустом месте холста (Shift/Ctrl — добавить к выделению).
+      event.preventDefault();
+      const world = clientToWorld(event.clientX, event.clientY);
+      setMarqueeRect(null);
+      setInteraction({
+        kind: 'marquee',
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        startWorldX: world.x,
+        startWorldY: world.y,
+        additive: event.shiftKey || event.ctrlKey || event.metaKey,
+        initialIds: selectedIdsRef.current,
+      });
     }
   };
 
@@ -508,8 +619,29 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
 
     if (event.button !== 0) return;
     event.preventDefault();
-    onSelectElement(element.id);
+
+    // Shift/Ctrl/Cmd + клик — добавить или исключить элемент из выделения.
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+      onSelectElement(element.id, true);
+      onSelectFlow(null);
+      return;
+    }
+
+    const currentIds = selectedIdsRef.current;
+    const alreadySelected = currentIds.includes(element.id);
+    const memberIds = alreadySelected && currentIds.length > 1 ? currentIds : [element.id];
+    if (!alreadySelected || currentIds.length === 1) {
+      onSelectElement(element.id);
+    }
     onSelectFlow(null);
+
+    const members = memberIds
+      .map((id) => {
+        const item = elementsRef.current.find((candidate) => candidate.id === id);
+        return item ? { id: item.id, origX: item.x, origY: item.y } : null;
+      })
+      .filter((item): item is MoveMember => item !== null);
+
     setInteraction({
       kind: 'move',
       id: element.id,
@@ -517,6 +649,8 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
       startClientY: event.clientY,
       origX: element.x,
       origY: element.y,
+      members,
+      collapseOnClick: alreadySelected && currentIds.length > 1,
     });
   };
 
@@ -608,19 +742,20 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
   /* ------------------------------- Геометрия --------------------------------- */
 
   const displayElements = useMemo(() => {
-    if (!dragPreview) return elements;
-    return elements.map((el) =>
-      el.id === dragPreview.id
-        ? {
-            ...el,
-            x: dragPreview.x,
-            y: dragPreview.y,
-            width: dragPreview.width || el.width,
-            height: dragPreview.height || el.height,
-          }
-        : el
-    );
-  }, [elements, dragPreview]);
+    if (!dragPreviews || dragPreviews.length === 0) return elements;
+    const previewById = new Map(dragPreviews.map((preview) => [preview.id, preview]));
+    return elements.map((el) => {
+      const preview = previewById.get(el.id);
+      if (!preview) return el;
+      return {
+        ...el,
+        x: preview.x,
+        y: preview.y,
+        width: preview.width || el.width,
+        height: preview.height || el.height,
+      };
+    });
+  }, [elements, dragPreviews]);
 
   const elementById = useMemo(() => {
     const map = new Map<string, DiagramElement>();
@@ -641,9 +776,10 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
   const containerElements = sortedElements.filter((el) => elementLayer(el.elementType) <= 2);
   const nodeElements = sortedElements.filter((el) => elementLayer(el.elementType) > 2);
 
-  const selectedElement = selectedElementId
-    ? elementById.get(selectedElementId) || null
-    : null;
+  const selectedElements = selectedElementIds
+    .map((id) => elementById.get(id))
+    .filter((element): element is DiagramElement => Boolean(element));
+  const singleSelected = selectedElements.length === 1 ? selectedElements[0] : null;
   const connectSource = connectSourceId ? elementById.get(connectSourceId) || null : null;
 
   const handleFitClick = () => fitToContent();
@@ -781,24 +917,45 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
             ))}
           </g>
 
-          {/* Слой выделения и ручек изменения размера */}
+          {/* Слой выделения, рамки множественного выбора и ручек изменения размера */}
           <g className="layer-overlay">
-            {selectedElement && (
-              <SelectionOverlay
-                element={selectedElement}
-                zoom={viewport.zoom}
-                showHandles={tool === 'select' && isResizable(selectedElement.elementType)}
-                onResizePointerDown={handleResizePointerDown}
-              />
+            {selectedElements.map((element) =>
+              singleSelected && element.id === singleSelected.id ? (
+                <SelectionOverlay
+                  key={element.id}
+                  element={element}
+                  zoom={viewport.zoom}
+                  showHandles={tool === 'select'}
+                  onResizePointerDown={handleResizePointerDown}
+                />
+              ) : (
+                <SelectionOutline key={element.id} element={element} zoom={viewport.zoom} />
+              )
             )}
-            {connectSource && connectSource.id !== selectedElement?.id && (
-              <SelectionOutline element={connectSource} zoom={viewport.zoom} variant="connect" />
-            )}
+            {connectSource &&
+              connectSource.id !== singleSelected?.id &&
+              !selectedElementIds.includes(connectSource.id) && (
+                <SelectionOutline element={connectSource} zoom={viewport.zoom} variant="connect" />
+              )}
             {tool === 'connect' && connectSource && hoverWorld && (
               <ConnectPreview
                 source={connectSource}
                 target={hoverWorld}
                 validTarget={!isSamePoint(connectSource, hoverWorld)}
+              />
+            )}
+            {marqueeRect && (
+              <rect
+                className="marquee-rect"
+                x={marqueeRect.x1}
+                y={marqueeRect.y1}
+                width={Math.max(1, marqueeRect.x2 - marqueeRect.x1)}
+                height={Math.max(1, marqueeRect.y2 - marqueeRect.y1)}
+                fill="rgba(79, 70, 229, 0.08)"
+                stroke="#4f46e5"
+                strokeWidth={1.5 / viewport.zoom}
+                strokeDasharray={`${5 / viewport.zoom} ${4 / viewport.zoom}`}
+                pointerEvents="none"
               />
             )}
           </g>
@@ -810,7 +967,7 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
         <div className="tool-group" role="group" aria-label="Инструменты холста">
           <ToolButton
             active={tool === 'select'}
-            title="Выделение и перемещение (V)"
+            title="Выделение и перемещение (V): Shift+клик или рамка на пустом месте — несколько элементов"
             onClick={() => onToolChange('select')}
           >
             <CursorIcon size={17} />

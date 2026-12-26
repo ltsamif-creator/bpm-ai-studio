@@ -3466,6 +3466,54 @@ button.status-tile:hover {
 }
 
 /* ==========================================================================
+   Множественное выделение элементов
+   ========================================================================== */
+
+.multi-select-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.multi-select-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  transition: border-color 0.13s ease, background-color 0.13s ease;
+}
+
+.multi-select-item:hover {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+}
+
+.multi-select-item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.multi-select-item-type {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* ==========================================================================
    Навигация по разделам, реестр процессов, оргструктура и ФСА
    ========================================================================== */
 
