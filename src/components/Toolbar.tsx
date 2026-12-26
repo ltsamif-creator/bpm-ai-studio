@@ -63,7 +63,7 @@ function PaletteGroup({ category, items, disabled, onAddElement }: PaletteGroupP
     }
     event.dataTransfer.setData(ELEMENT_DND_MIME, type);
     event.dataTransfer.setData('text/plain', type);
-    event.dataTransfer.effectAllowed = 'copy';
+    event.dataTransfer.effectAllowed = 'copyMove';
   };
 
   return (

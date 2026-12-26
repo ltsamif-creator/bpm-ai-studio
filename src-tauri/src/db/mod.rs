@@ -91,6 +91,43 @@ pub fn run_migrations(pool: &DatabasePool) -> Result<(), rusqlite::Error> {
             measured_at TEXT NOT NULL,
             FOREIGN KEY (process_id) REFERENCES projects(id)
         );
+
+        CREATE TABLE IF NOT EXISTS org_units (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            parent_id TEXT,
+            description TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS org_positions (
+            id TEXT PRIMARY KEY,
+            unit_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            role_code TEXT,
+            rate_per_hour REAL NOT NULL DEFAULT 0,
+            monthly_hours REAL NOT NULL DEFAULT 160,
+            headcount INTEGER NOT NULL DEFAULT 1,
+            description TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (unit_id) REFERENCES org_units(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS fca_params (
+            diagram_id TEXT PRIMARY KEY,
+            frequency_month REAL NOT NULL DEFAULT 1,
+            include_children INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (diagram_id) REFERENCES diagrams(id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_diagrams_project ON diagrams(project_id);
+        CREATE INDEX IF NOT EXISTS idx_elements_diagram ON elements(diagram_id);
+        CREATE INDEX IF NOT EXISTS idx_flows_diagram ON flows(diagram_id);
+        CREATE INDEX IF NOT EXISTS idx_org_positions_unit ON org_positions(unit_id);
         "#,
     )?;
 

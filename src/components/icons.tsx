@@ -346,6 +346,44 @@ export function RefreshIcon(props: IconProps) {
   );
 }
 
+export function BuildingIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4.5 20.5V5.2A1.2 1.2 0 0 1 5.7 4h7.6a1.2 1.2 0 0 1 1.2 1.2v15.3" />
+      <path d="M14.5 10h3.8a1.2 1.2 0 0 1 1.2 1.2v9.3M3 20.5h18" />
+      <path d="M8 7.8h1.2M10.8 7.8H12M8 11h1.2M10.8 11H12M8 14.2h1.2M10.8 14.2H12M17 13.5h.2M17 16.8h.2" />
+    </Svg>
+  );
+}
+
+export function SitemapIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="9" y="3.5" width="6" height="4.5" rx="1.2" />
+      <rect x="3" y="16" width="6" height="4.5" rx="1.2" />
+      <rect x="15" y="16" width="6" height="4.5" rx="1.2" />
+      <path d="M12 8v4M6 16v-2.2h12V16" />
+    </Svg>
+  );
+}
+
+export function CalculatorIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="5" y="3" width="14" height="18" rx="2.2" />
+      <path d="M8.2 7.2h7.6v2.4H8.2zM8.5 13h.2M12 13h.2M15.5 13h.2M8.5 16.6h.2M12 16.6h.2M15.5 16.6h.2" />
+    </Svg>
+  );
+}
+
+export function FolderIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3.5 7.2A1.7 1.7 0 0 1 5.2 5.5h4l2 2.2h7.6a1.7 1.7 0 0 1 1.7 1.7v7.9a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.2Z" />
+    </Svg>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /*  Палитра: компактные BPMN-иконки                                    */
 /* ------------------------------------------------------------------ */

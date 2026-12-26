@@ -2,11 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDiagramStore, type DiagramElement, type DiagramFlow } from './stores/diagram';
 import { mcpClient, MCP_DISPLAY_ENDPOINT } from './mcp_client';
 import { getElementMeta, elementTypeLabel } from './bpmn';
+import { apiClient, type OrgPosition, type ProcessInfo } from './api';
 import Canvas, { type CanvasHandle, type CanvasTool } from './components/Canvas';
 import Toolbar from './components/Toolbar';
 import PropertiesPanel, { type ElementPatch } from './components/PropertiesPanel';
 import StatusBar from './components/StatusBar';
 import KnowledgePanel from './components/KnowledgePanel';
+import ProcessRegistry from './components/ProcessRegistry';
+import OrgStructure from './components/OrgStructure';
+import FcaPanel from './components/FcaPanel';
 import ResultsDrawer, { type ResultsTab } from './components/ResultsDrawer';
 import {
   ConnectModal,
@@ -25,6 +29,8 @@ import {
   AlertCircleIcon,
   AlertTriangleIcon,
   BookIcon,
+  BuildingIcon,
+  CalculatorIcon,
   CheckCircleIcon,
   ConnectIcon,
   DownloadIcon,
@@ -33,12 +39,13 @@ import {
   LightbulbIcon,
   LogoIcon,
   PlusIcon,
+  SitemapIcon,
   SparklesIcon,
   UploadIcon,
   XIcon,
 } from './components/icons';
 
-type ViewMode = 'canvas' | 'knowledge';
+type ViewMode = 'canvas' | 'knowledge' | 'registry' | 'org' | 'fca';
 type ModalKind = 'create' | 'import' | 'templates' | 'connect' | null;
 
 interface PendingConnect {
@@ -252,6 +259,9 @@ export default function App() {
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
   const [templatesLoading, setTemplatesLoading] = useState(false);
   const [templatesError, setTemplatesError] = useState<string | null>(null);
+  const [orgPositions, setOrgPositions] = useState<OrgPosition[]>([]);
+  const [processes, setProcesses] = useState<ProcessInfo[]>([]);
+  const [dataVersion, setDataVersion] = useState(0);
 
   const canvasRef = useRef<CanvasHandle>(null);
   const toastSeq = useRef(0);
@@ -357,6 +367,54 @@ export default function App() {
       return true;
     },
     [call, setDiagram]
+  );
+
+  // Справочники для инспектора (должности) и навигации по процессам.
+  // Эндпоинты /api/* появились в v0.1.0+ и могут отсутствовать на старом сервере —
+  // ошибки игнорируем, чтобы редактор продолжал работать.
+  const refreshReferenceData = useCallback(async (): Promise<ProcessInfo[] | null> => {
+    try {
+      const [orgData, registryData] = await Promise.all([
+        apiClient.fetchOrg(),
+        apiClient.fetchProcesses(),
+      ]);
+      setOrgPositions(orgData.positions);
+      setProcesses(registryData.processes);
+      setDataVersion((value) => value + 1);
+      return registryData.processes;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isConnected) void refreshReferenceData();
+  }, [isConnected, refreshReferenceData]);
+
+  const handleDataChanged = useCallback(async () => {
+    const list = await refreshReferenceData();
+    if (list && diagramId && !list.some((item) => item.diagramId === diagramId)) {
+      clearDiagram();
+      setSelectedElementId(null);
+      setSelectedFlowId(null);
+      setConnectSourceId(null);
+      setPendingConnect(null);
+      setValidation(null);
+      setAnalysis(null);
+      setResultsOpen(false);
+      setStale(false);
+      pushToast('info', 'Текущий процесс был удалён из реестра');
+    }
+  }, [refreshReferenceData, diagramId, clearDiagram, pushToast]);
+
+  const handleOpenProcess = useCallback(
+    async (id: string) => {
+      const opened = await openDiagramById(id);
+      if (!opened) return;
+      setViewMode('canvas');
+      window.setTimeout(() => canvasRef.current?.fitToContent(), 80);
+    },
+    [openDiagramById]
   );
 
   // Восстановление последней диаграммы после запуска приложения
@@ -492,9 +550,10 @@ export default function App() {
       setTool('select');
       setViewMode('canvas');
       pushToast('success', `Процесс «${procName}» создан и сохранён локально`, 'Готово');
+      void refreshReferenceData();
       return true;
     },
-    [call, seedStarterChain, setDiagram, pushToast]
+    [call, seedStarterChain, setDiagram, pushToast, refreshReferenceData]
   );
 
   const handleSeedStarter = useCallback(async () => {
@@ -529,9 +588,10 @@ export default function App() {
         `Импортировано элементов: ${elCount}, потоков: ${flCount}`,
         'BPMN 2.0 XML'
       );
+      void refreshReferenceData();
       return true;
     },
-    [call, openDiagramById, pushToast]
+    [call, openDiagramById, pushToast, refreshReferenceData]
   );
 
   /* ------------------------------- Шаблоны -------------------------------- */
@@ -567,9 +627,10 @@ export default function App() {
       setViewMode('canvas');
       setModal(null);
       pushToast('success', res.data?.message || 'Шаблон применён', 'Шаблоны процессов');
+      void refreshReferenceData();
       return true;
     },
-    [processId, call, openDiagramById, pushToast]
+    [processId, call, openDiagramById, pushToast, refreshReferenceData]
   );
 
   /* ------------------------------ Элементы -------------------------------- */
@@ -1045,11 +1106,16 @@ export default function App() {
 
         <div className="header-doc">
           {diagramId ? (
-            <div className="doc-chip" title={`ID диаграммы: ${diagramId}`}>
+            <button
+              type="button"
+              className="doc-chip doc-chip-button"
+              onClick={() => setViewMode('registry')}
+              title={`ID диаграммы: ${diagramId}. Нажмите, чтобы открыть реестр процессов`}
+            >
               <span className="doc-chip-dot" />
               <span className="doc-chip-name">{name || 'Без названия'}</span>
               <span className="doc-chip-id">{diagramId.slice(0, 8)}</span>
-            </div>
+            </button>
           ) : (
             <div className="doc-chip is-empty">Процесс не выбран</div>
           )}
@@ -1126,28 +1192,117 @@ export default function App() {
             Экспорт XML
           </button>
 
-          <span className="header-divider" />
+        </div>
+      </header>
 
+      <nav className="app-nav" aria-label="Разделы приложения">
+        <div className="app-nav-tabs">
           <button
             type="button"
-            className={`btn btn-secondary btn-sm ${viewMode === 'knowledge' ? 'is-active' : ''}`}
-            onClick={() => setViewMode(viewMode === 'knowledge' ? 'canvas' : 'knowledge')}
+            className={`app-nav-tab ${viewMode === 'canvas' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('canvas')}
+            title="Визуальный редактор BPMN 2.0"
+          >
+            <LayersIcon size={15} />
+            Холст
+          </button>
+          <button
+            type="button"
+            className={`app-nav-tab ${viewMode === 'registry' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('registry')}
+            title="Реестр процессов и структура вызовов"
+          >
+            <SitemapIcon size={15} />
+            Реестр процессов
+            {processes.length > 0 && <span className="app-nav-count">{processes.length}</span>}
+          </button>
+          <button
+            type="button"
+            className={`app-nav-tab ${viewMode === 'org' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('org')}
+            title="Оргструктура: подразделения, должности, ставки"
+          >
+            <BuildingIcon size={15} />
+            Оргструктура
+          </button>
+          <button
+            type="button"
+            className={`app-nav-tab ${viewMode === 'fca' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('fca')}
+            title="Функционально-стоимостной анализ (ABC, BPM CBOK глава 7)"
+          >
+            <CalculatorIcon size={15} />
+            ФСА
+          </button>
+          <button
+            type="button"
+            className={`app-nav-tab ${viewMode === 'knowledge' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('knowledge')}
             title="База знаний BPM CBOK"
           >
             <BookIcon size={15} />
             База знаний
           </button>
         </div>
-      </header>
+        <div className="app-nav-spacer" />
+        {processes.length > 0 && (
+          <label className="app-nav-switcher" title="Быстрое переключение процесса">
+            <span className="app-nav-switcher-label">Процесс</span>
+            <select
+              className="select app-nav-select"
+              value={diagramId && processes.some((p) => p.diagramId === diagramId) ? diagramId : ''}
+              onChange={(event) => {
+                const nextId = event.target.value;
+                if (nextId) void handleOpenProcess(nextId);
+              }}
+            >
+              {(!diagramId || !processes.some((p) => p.diagramId === diagramId)) && (
+                <option value="">
+                  {diagramId ? 'Текущий процесс не в реестре' : 'Выберите процесс…'}
+                </option>
+              )}
+              {processes.map((process) => (
+                <option key={process.diagramId} value={process.diagramId}>
+                  {process.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </nav>
 
       {viewMode === 'knowledge' ? (
         <div className="app-body knowledge-body">
           <KnowledgePanel />
         </div>
+      ) : viewMode === 'registry' ? (
+        <div className="app-body view-body">
+          <ProcessRegistry
+            currentDiagramId={diagramId}
+            onOpenProcess={handleOpenProcess}
+            onCreateProcess={() => setModal('create')}
+            onChanged={handleDataChanged}
+            onNotify={pushToast}
+          />
+        </div>
+      ) : viewMode === 'org' ? (
+        <div className="app-body view-body">
+          <OrgStructure onChanged={handleDataChanged} onNotify={pushToast} />
+        </div>
+      ) : viewMode === 'fca' ? (
+        <div className="app-body view-body">
+          <FcaPanel
+            currentDiagramId={diagramId}
+            refreshKey={dataVersion}
+            onOpenProcess={handleOpenProcess}
+            onOpenOrg={() => setViewMode('org')}
+            onNotify={pushToast}
+          />
+        </div>
       ) : (
         <div className="app-body editor-layout">
           <aside className="sidebar palette-sidebar">
-            <Toolbar disabled={!diagramId || isBusy} onAddElement={handlePaletteAdd} />
+            <Toolbar disabled={!diagramId} onAddElement={handlePaletteAdd} />
           </aside>
 
           <main className="workspace">
@@ -1217,6 +1372,8 @@ export default function App() {
               selectedFlowId={selectedFlowId}
               validation={validation}
               analysis={analysis}
+              orgPositions={orgPositions}
+              processes={processes}
               onUpdateElement={handleUpdateElement}
               onDeleteElement={(element) => {
                 void handleDeleteElement(element);

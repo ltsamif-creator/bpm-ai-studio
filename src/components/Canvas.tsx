@@ -17,6 +17,7 @@ import {
   isContainerType,
   isEventType,
   isGatewayType,
+  parseElementDragPayload,
   wrapText,
 } from '../bpmn';
 import type { DiagramElement, DiagramFlow } from '../stores/diagram';
@@ -555,8 +556,22 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
 
   /* ------------------------------ Drag & Drop ------------------------------- */
 
+  const acceptsElementDrag = (dataTransfer: DataTransfer): boolean => {
+    const types = Array.from(dataTransfer.types || []);
+    return types.some((type) => {
+      const normalized = type.toLowerCase();
+      return normalized === ELEMENT_DND_MIME || normalized === 'text/plain' || normalized === 'text';
+    });
+  };
+
+  const handleDragEnter = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!acceptsElementDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    if (!dropActive) setDropActive(true);
+  };
+
   const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!Array.from(event.dataTransfer.types).includes(ELEMENT_DND_MIME)) return;
+    if (!acceptsElementDrag(event.dataTransfer)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
     if (!dropActive) setDropActive(true);
@@ -570,9 +585,13 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
   };
 
   const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!acceptsElementDrag(event.dataTransfer)) return;
     event.preventDefault();
+    event.stopPropagation();
     setDropActive(false);
-    const type = event.dataTransfer.getData(ELEMENT_DND_MIME);
+    const customType = event.dataTransfer.getData(ELEMENT_DND_MIME);
+    const plainType = event.dataTransfer.getData('text/plain');
+    const type = parseElementDragPayload(customType) || parseElementDragPayload(plainType);
     if (!type) return;
     const point = clientToWorld(event.clientX, event.clientY);
     onDropElement(type, Math.round(point.x), Math.round(point.y));
@@ -644,6 +663,7 @@ const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
       }}
       onPointerDown={handleBackgroundPointerDown}
       onPointerMove={handlePointerMoveHover}
+      onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}

@@ -23,12 +23,15 @@ Business analysis is not about drawing boxes. It is about understanding how work
 
 ## What BPMN AI Studio does
 
-- **Visual BPMN 2.0 and IDEF0 editor** — drag-and-drop process modeling on a canvas
+- **Visual BPMN 2.0 editor** — drag-and-drop process modeling on a canvas (IDEF0 build/refine/link tools are available on the backend; a visual IDEF0 editor is on the roadmap)
 - **Built-in MCP server** — connect any AI agent (Claude, Cursor, OpenCode, your own) to create diagrams, ask clarifying questions, find bottlenecks, and export BPMN 2.0 XML — all through a local JSON-RPC 2.0 interface on `127.0.0.1:3100`
+- **Process registry and hierarchy** — search, open, rename and delete processes; combine them into a multi-level structure with Call Activity links and a call tree
+- **Organizational structure and functional cost analysis (FCA / ABC)** — departments, positions and hourly rates feed a BPM CBOK Chapter 7 report: labor cost and effort per instance and per month, FTE, VA/BVA/NVA shares, breakdowns by position, department and process, and roll-up of child processes
 - **Static validation** — checks for missing start/end events, isolated elements, gateways without flows, and dead-end cycles
 - **Process analysis (BPM CBOK)** — identifies bottlenecks, generates clarifying questions for the analyst, and suggests improvements based on the 18 design principles from BPM CBOK Chapter 6
 - **BPMN 2.0 XML export/import** — standards-compliant process files, no Camunda Engine required
 - **“Tireless Analyst” initiative (roadmap)** — agents systematically enumerate and model process variants to minimize time losses while preserving competency logic and transferred information
+- **Background service on Windows** — no terminal window: the server starts hidden at sign-in, survives closing the browser, and logs to a file; the Start menu shortcut simply opens the UI
 - **Local-first** — your data stays on your computer. No cloud LLM required unless you explicitly choose one.
 
 ## New initiative — “Tireless Analyst”: autonomous process enumeration
@@ -63,12 +66,25 @@ Business analysts working with AI technologies. The application is free, open so
 ## Quick start
 
 1. Download the installer (`BPM_AI_Studio_Setup_0.1.0.exe`) and install it on Windows.
-2. Launch **BPM AI Studio** from the Start menu — the local server starts and opens the editor in your default browser at `http://127.0.0.1:3100/`.
-3. Create a process, draw a diagram or apply a template, run validation and CBOK analysis, and export BPMN 2.0 XML.
+2. Launch **BPM AI Studio** from the Start menu — the local server is already running as a hidden background service (no terminal window) and the editor opens in your default browser at `http://127.0.0.1:3100/`.
+3. Create a process, draw a diagram or apply a template, run validation and CBOK analysis, combine processes in the **Реестр процессов** view, fill in **Оргструктура**, and review costs and value shares in **ФСА**. Export BPMN 2.0 XML when ready.
 4. Connect any MCP agent (Claude, Cursor, OpenCode, your own) to the built-in Streamable HTTP endpoint `http://127.0.0.1:3100/mcp` (change the port with the `BPM_PORT` environment variable).
 5. Browse the built-in knowledge base from the **База знаний** panel (9 articles, including the “Tireless Analyst” initiative) or through the `knowledge_base.search` MCP tool.
 
 All project data is stored locally in `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db`. No cloud services are required.
+
+### Background service (Windows)
+
+The release executable is built as a GUI-subsystem application, so no console window appears. The installer registers auto-start at user sign-in (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `BPM AI Studio`, command `"…\bpm-ai-studio.exe" --background`). Closing the browser does not stop the server; launching the shortcut again simply reopens the UI.
+
+```powershell
+bpm-ai-studio.exe --background           # start hidden, do not open the browser
+bpm-ai-studio.exe --install-autostart    # enable auto-start for the current user (no admin required)
+bpm-ai-studio.exe --uninstall-autostart  # disable auto-start
+bpm-ai-studio.exe --shutdown             # gracefully stop the running server
+```
+
+Server logs are written to `%LOCALAPPDATA%\BPM AI Studio\logs\server.log` (rotated to `server.old.log` above 5 MB). The Windows service implementation is a per-user background process rather than an SCM service, so it works with the user's own database and needs no account password. For normal use just leave it running; the UI lives at `http://127.0.0.1:3100/`.
 
 ## Building from source
 

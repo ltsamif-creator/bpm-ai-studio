@@ -211,6 +211,21 @@ const META_BY_TYPE: Record<string, ElementMeta> = Object.fromEntries(
   ELEMENT_TYPES.map((meta) => [meta.type, meta])
 );
 
+export function isKnownElementType(type: string): boolean {
+  return Object.prototype.hasOwnProperty.call(META_BY_TYPE, type);
+}
+
+/**
+ * Разбирает данные перетаскивания из палитры. Поддерживает как кастомный MIME,
+ * так и резервный text/plain (некоторые браузеры/WebView очищают кастомные типы).
+ */
+export function parseElementDragPayload(payload: string): string | null {
+  const text = payload.trim();
+  if (!text) return null;
+  const candidate = text.startsWith('bpm-element:') ? text.slice('bpm-element:'.length) : text;
+  return isKnownElementType(candidate) ? candidate : null;
+}
+
 export function getElementMeta(type: string): ElementMeta {
   return (
     META_BY_TYPE[type] || {

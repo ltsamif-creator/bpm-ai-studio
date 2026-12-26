@@ -22,6 +22,8 @@ OutputBaseFilename=BPM_AI_Studio_Setup_{#MyAppVersion}
 Compression=lzma
 SolidCompression=yes
 PrivilegesRequired=admin
+CloseApplications=force
+RestartApplications=no
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
@@ -37,13 +39,21 @@ Source: "..\skills\*"; DestDir: "{app}\skills"; Flags: ignoreversion recursesubd
 Source: "..\examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion recursesubdirs
 Source: "..\knowledge\*"; DestDir: "{app}\knowledge"; Flags: ignoreversion recursesubdirs
 
+[Registry]
+; Фоновая служба: автозапуск при входе пользователя без окна терминала.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BPM AI Studio"; ValueData: """{app}\bpm-ai-studio.exe"" --background"; Flags: uninsdeletevalue
+
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\bpm-ai-studio.exe"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\bpm-ai-studio.exe"; Comment: "Открыть BPM AI Studio в браузере (сервер уже работает в фоне)"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\bpm-ai-studio.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\bpm-ai-studio.exe"; Description: "{cm:LaunchProgram,BPM AI Studio}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; Останавливаем фоновый сервер до удаления файлов.
+Filename: "{app}\bpm-ai-studio.exe"; Parameters: "--shutdown"; Flags: runhidden waituntilterminated; RunOnceId: "StopBpmAiStudioServer"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\skills"

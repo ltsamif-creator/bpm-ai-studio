@@ -7,6 +7,7 @@ import {
   truncate,
 } from '../bpmn';
 import type { DiagramElement, DiagramFlow } from '../stores/diagram';
+import type { OrgPosition, ProcessInfo } from '../api';
 import type { AnalysisResult, ValidationResult } from '../types';
 import {
   ArrowRightIcon,
@@ -31,6 +32,8 @@ interface PropertiesPanelProps {
   selectedFlowId: string | null;
   validation: ValidationResult | null;
   analysis: AnalysisResult | null;
+  orgPositions: OrgPosition[];
+  processes: ProcessInfo[];
   onUpdateElement: (id: string, patch: ElementPatch) => void;
   onDeleteElement: (element: DiagramElement) => void;
   onDuplicateElement: (element: DiagramElement) => void;
@@ -48,6 +51,8 @@ export default function PropertiesPanel({
   selectedFlowId,
   validation,
   analysis,
+  orgPositions,
+  processes,
   onUpdateElement,
   onDeleteElement,
   onDuplicateElement,
@@ -77,6 +82,8 @@ export default function PropertiesPanel({
             elements={elements}
             flows={flows}
             diagramId={diagramId}
+            orgPositions={orgPositions}
+            processes={processes}
             onUpdate={onUpdateElement}
             onDelete={() => onDeleteElement(element)}
             onDuplicate={() => onDuplicateElement(element)}
@@ -118,6 +125,8 @@ function ElementEditor({
   elements,
   flows,
   diagramId,
+  orgPositions,
+  processes,
   onUpdate,
   onDelete,
   onDuplicate,
@@ -127,6 +136,8 @@ function ElementEditor({
   elements: DiagramElement[];
   flows: DiagramFlow[];
   diagramId: string | null;
+  orgPositions: OrgPosition[];
+  processes: ProcessInfo[];
   onUpdate: (id: string, patch: ElementPatch) => void;
   onDelete: () => void;
   onDuplicate: () => void;
@@ -136,6 +147,18 @@ function ElementEditor({
   const [role, setRole] = useState(String(element.properties?.role ?? ''));
   const [documentation, setDocumentation] = useState(
     String(element.properties?.documentation ?? '')
+  );
+  const [durationMin, setDurationMin] = useState(
+    element.properties?.durationMin !== undefined && element.properties?.durationMin !== null
+      ? String(element.properties.durationMin)
+      : ''
+  );
+  const [valueType, setValueType] = useState(String(element.properties?.valueType ?? ''));
+  const [positionId, setPositionId] = useState(
+    String(element.properties?.assigneePositionId ?? '')
+  );
+  const [calledDiagramId, setCalledDiagramId] = useState(
+    String(element.properties?.calledDiagramId ?? '')
   );
   const [posX, setPosX] = useState(String(Math.round(element.x)));
   const [posY, setPosY] = useState(String(Math.round(element.y)));
@@ -149,6 +172,22 @@ function ElementEditor({
     () => setDocumentation(String(element.properties?.documentation ?? '')),
     [element.properties?.documentation]
   );
+  useEffect(() => {
+    const raw = element.properties?.durationMin;
+    setDurationMin(raw !== undefined && raw !== null ? String(raw) : '');
+  }, [element.properties?.durationMin]);
+  useEffect(
+    () => setValueType(String(element.properties?.valueType ?? '')),
+    [element.properties?.valueType]
+  );
+  useEffect(
+    () => setPositionId(String(element.properties?.assigneePositionId ?? '')),
+    [element.properties?.assigneePositionId]
+  );
+  useEffect(
+    () => setCalledDiagramId(String(element.properties?.calledDiagramId ?? '')),
+    [element.properties?.calledDiagramId]
+  );
   useEffect(() => setPosX(String(Math.round(element.x))), [element.x]);
   useEffect(() => setPosY(String(Math.round(element.y))), [element.y]);
   useEffect(() => setWidth(String(Math.round(element.width))), [element.width]);
@@ -158,7 +197,18 @@ function ElementEditor({
     (item) => item.sourceId === element.id || item.targetId === element.id
   );
   const showRole = isTaskType(element.elementType);
+  const showFca = isTaskType(element.elementType);
+  const isCallLike =
+    element.elementType === 'callActivity' || element.elementType === 'subprocess';
   const meta = getElementMeta(element.elementType);
+
+  const callCandidates = processes.filter((process) => process.diagramId !== diagramId);
+  const knownPosition = orgPositions.some((position) => position.id === positionId);
+  const knownCalled = callCandidates.some((process) => process.diagramId === calledDiagramId);
+  const currentDuration =
+    element.properties?.durationMin !== undefined && element.properties?.durationMin !== null
+      ? Number(element.properties.durationMin)
+      : NaN;
 
   const commitName = () => {
     const next = name.trim();
@@ -200,6 +250,22 @@ function ElementEditor({
 
   const elementName = (id: string) =>
     elements.find((item) => item.id === id)?.name || truncate(id, 8);
+
+  const commitDuration = () => {
+    const raw = durationMin.trim().replace(',', '.');
+    if (!raw) {
+      if (!Number.isNaN(currentDuration)) commitProperties({ durationMin: '' });
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setDurationMin(Number.isFinite(currentDuration) && currentDuration > 0 ? String(currentDuration) : '');
+      return;
+    }
+    const next = Math.round(parsed * 100) / 100;
+    if (next !== currentDuration) commitProperties({ durationMin: next });
+    setDurationMin(String(next));
+  };
 
   return (
     <div className="inspector-content">
@@ -275,6 +341,108 @@ function ElementEditor({
           />
         </label>
       </div>
+
+      {showFca && (
+        <div className="inspector-section">
+          <div className="section-caption">ФСА и оргструктура</div>
+          <div className="field-grid">
+            <label className="field">
+              <span className="field-label">Длительность, мин</span>
+              <input
+                className="input"
+                type="number"
+                min={0}
+                step="0.5"
+                value={durationMin}
+                placeholder="Например, 15"
+                onChange={(event) => setDurationMin(event.target.value)}
+                onBlur={commitDuration}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') (event.target as HTMLInputElement).blur();
+                }}
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">Тип ценности</span>
+              <select
+                className="select"
+                value={valueType}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setValueType(next);
+                  commitProperties({ valueType: next });
+                }}
+              >
+                <option value="">BVA (по умолчанию)</option>
+                <option value="VA">VA — ценность для клиента</option>
+                <option value="BVA">BVA — ценность для бизнеса</option>
+                <option value="NVA">NVA — потери</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="field">
+            <span className="field-label">Должность (ставка)</span>
+            <select
+              className="select"
+              value={positionId}
+              onChange={(event) => {
+                const next = event.target.value;
+                setPositionId(next);
+                commitProperties({ assigneePositionId: next });
+              }}
+            >
+              <option value="">Не назначена — по роли или автоматически</option>
+              {positionId && !knownPosition && (
+                <option value={positionId}>Должность не найдена ({truncate(positionId, 8)})</option>
+              )}
+              {orgPositions.map((position) => (
+                <option key={position.id} value={position.id}>
+                  {position.name}
+                  {position.roleCode ? ` · ${position.roleCode}` : ''} —{' '}
+                  {position.ratePerHour.toLocaleString('ru-RU')} ₽/ч
+                </option>
+              ))}
+            </select>
+            <span className="field-hint">
+              Если должность не выбрана, ФСА сопоставит роль с кодом или названием должности.
+              Сервисные и скрипт-задачи без должности считаются автоматизированными.
+              {orgPositions.length === 0 && ' Добавьте должности в разделе «Оргструктура».'}
+            </span>
+          </label>
+
+          {isCallLike && (
+            <label className="field">
+              <span className="field-label">Вызываемый процесс</span>
+              <select
+                className="select"
+                value={calledDiagramId}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setCalledDiagramId(next);
+                  commitProperties({ calledDiagramId: next });
+                }}
+              >
+                <option value="">Не выбран</option>
+                {calledDiagramId && !knownCalled && calledDiagramId !== diagramId && (
+                  <option value={calledDiagramId}>
+                    Процесс не найден ({truncate(calledDiagramId, 8)})
+                  </option>
+                )}
+                {callCandidates.map((process) => (
+                  <option key={process.diagramId} value={process.diagramId}>
+                    {process.name}
+                  </option>
+                ))}
+              </select>
+              <span className="field-hint">
+                Связывает процессы в сложную структуру: вызов появится в реестре процессов, а
+                затраты дочернего процесса войдут в ФСА родителя.
+              </span>
+            </label>
+          )}
+        </div>
+      )}
 
       <div className="inspector-section">
         <div className="section-caption">Геометрия</div>

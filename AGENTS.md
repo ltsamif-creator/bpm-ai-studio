@@ -153,7 +153,8 @@
 - **Frontend (React/TS, `src/`):** визуальный редактор BPMN 2.0 (SVG-холст, панорамирование/масштаб, drag-and-drop, изменение размера, соединение потоков, инспектор свойств), панель базы знаний BPM CBOK, выезжающая панель результатов проверки/анализа, модальные окна создания/импорта/шаблонов.
 - **Статический сервер (axum):** отдаёт `index.html`, `/assets/*` и SPA-fallback; защищает от path traversal, кэширует ассеты, ограничивает размер тела запроса; `/health` возвращает версию и статус.
 - **MCP HTTP Server:** тот же axum-сервер, `POST /mcp`, JSON-RPC 2.0, Streamable HTTP; 22 инструмента (см. раздел 4), доступен любым MCP-клиентам (Claude, Cursor, OpenCode, свой агент).
-- **Rust Core:** бизнес-логика, модель процесса, собственный парсер/генератор BPMN 2.0 XML (`quick-xml`), валидатор, статический анализатор CBOK, шаблоны процессов, IDEF0.
+- **Внутренний UI API (`/api/*`):** REST-эндпоинты того же axum-сервера, обслуживающие только интерфейс приложения (реестр и иерархия процессов, оргструктура, ФСА). Новые MCP-инструменты не добавляются: контракт MCP остаётся прежним (22 инструмента), детали — в разделе 4.9 и 5.
+- **Rust Core:** бизнес-логика, модель процесса, собственный парсер/генератор BPMN 2.0 XML (`quick-xml`), валидатор, статический анализатор CBOK, шаблоны процессов, IDEF0, оргструктура и функционально-стоимостной анализ (ФСА).
 - **SQLite (`rusqlite`, bundled):** локальное хранение проектов, диаграмм, элементов, потоков, отчётов анализа, метрик.
 - **База знаний (`knowledge/*.md`):** 9 статей с YAML frontmatter (8 статей BPM CBOK + статья об инициативе «Неутомимый аналитик»); встроены в бандл фронтенда для панели «База знаний» и доступны агентам через `knowledge_base.search`.
 
@@ -162,8 +163,11 @@
 - **База данных:** по умолчанию `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db` (вне каталога установки, чтобы обновления не затирали данные). При первом запуске, если рядом с exe есть старая `bpm_ai_studio.db`, она копируется в каталог данных. Переопределение — `BPM_STUDIO_DB_PATH`.
 - **Статика:** `{app}\www` рядом с exe (в репозитории — `src-tauri/gen/dist`), переопределение — `BPM_STATIC_DIR`. Если `index.html` не найден, сервер сообщает об ошибке.
 - **База знаний:** `{app}\knowledge` рядом с exe (fallback: `knowledge` относительно cwd / родительского каталога), переопределение — `BPM_KNOWLEDGE_DIR`.
-- **Порт:** `BPM_PORT` (1–65535), по умолчанию `3100`. Если порт уже занят работающим экземпляром, второй процесс не падает, а открывает существующий URL и завершается.
-- **Браузер:** при успешном старте автоматически открывается `http://127.0.0.1:<port>/`; отключение — `BPM_NO_BROWSER=1` (используется в тестах/CI).
+- **Порт:** `BPM_PORT` (1–65535), по умолчанию `3100`. Если порт уже занят работающим экземпляром, второй процесс не падает, а открывает существующий URL (в интерактивном режиме) и завершается.
+- **Браузер:** при успешном интерактивном старте автоматически открывается `http://127.0.0.1:<port>/` (под Windows — через `ShellExecuteW`, без консольного окна); отключение — `BPM_NO_BROWSER=1` (используется в тестах/CI) или флаг `--background`.
+- **Фоновая служба (Windows):** release-бинарник собирается как GUI-приложение (`#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`) — консольное окно не появляется и его нельзя случайно закрыть. Установщик прописывает автозапуск при входе пользователя в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`"...\bpm-ai-studio.exe" --background`); сборка из `%LOCALAPPDATA%` может включить его командой `bpm-ai-studio.exe --install-autostart`, выключить — `--uninstall-autostart`.
+- **CLI-флаги:** `--background` (запуск без браузера и без окна), `--open` (принудительно открыть браузер), `--install-autostart` / `--uninstall-autostart` (управление автозапуском HKCU Run), `--shutdown` (остановить запущенный экземпляр через локальный `POST /api/shutdown`; используется деинсталлятором и обновлением). Повторный запуск exe ярлыком при работающем сервере просто открывает браузер и завершается.
+- **Логи:** в фоновом режиме и в release-сборке под Windows — файл `%LOCALAPPDATA%\BPM AI Studio\logs\server.log` (ротация в `server.old.log` при размере > 5 МБ); в debug-сборке — консоль. `RUST_LOG` управляет уровнем логирования.
 
 ## 4. MCP-интерфейс (контракт для агентов)
 
@@ -547,6 +551,27 @@
 - `process.import_xml` парсит BPMN 2.0 XML (включая namespace-префиксы и BPMN DI), переназначает ID и сохраняет геометрию; при ошибке парсинга возвращает JSON-RPC `error` без паники.
 - `process.export_xml` при наличии элементов в БД генерирует BPMN 2.0 XML (`definitions`, `process`, `sequenceFlow`, `bpmndi:BPMNDiagram`/`BPMNShape`/`BPMNEdge`/`dc:Bounds`) и синхронизирует `diagrams.bpmn_xml`.
 
+### 4.9 Внутренний UI API (`/api/*`, не MCP)
+
+Эти эндпоинты не входят в контракт MCP (число MCP-инструментов остаётся 22) и предназначены для интерфейса приложения: реестр процессов, иерархия вызовов, оргструктура и ФСА. Все ответы — JSON, ошибки — HTTP 4xx/5xx с телом `{ "error": "текст" }`.
+
+**Реестр и структура процессов (BPMN):**
+- `GET /api/processes` → `{ "processes": [{ "diagramId", "processId", "name", "type", "elementCount", "flowCount", "taskCount", "callActivityCount", "parentIds", "childCount", "createdAt", "updatedAt" }], "edges": [{ "parentDiagramId", "childDiagramId", "elementId", "elementName", "elementType" }], "count": number }`. Рёбра строятся по элементам `callActivity`/`subprocess` со свойством `properties.calledDiagramId`.
+- `PATCH /api/processes/:id` `{ "name": "string" }` — переименовать процесс.
+- `DELETE /api/processes/:id` — удалить диаграмму, её элементы, потоки, отчёты и параметры ФСА; ссылки `calledDiagramId` на неё в других диаграммах очищаются; осиротевший проект удаляется.
+- `POST /api/processes/:id/children` `{ "childDiagramId": "string" }` — включить существующий процесс в структуру: создаёт на диаграмме родителя элемент `callActivity` со свойством `calledDiagramId` (проверяются дубликат и цикл). Либо `{ "name": "string" }` — создать новый дочерний процесс и сразу включить его. Ответ: `{ "success", "parentDiagramId", "childDiagramId", "elementId", "childName", "created", "parentName", "message" }`.
+
+**Оргструктура (BPM CBOK, главы 7 и 10):**
+- `GET /api/org` → `{ "units": [{ "id", "name", "parentId", "description", "sortOrder", "createdAt", "updatedAt" }], "positions": [{ "id", "unitId", "name", "roleCode", "ratePerHour", "monthlyHours", "headcount", "description", "createdAt", "updatedAt" }], "unitCount": number, "positionCount": number }`.
+- `POST /api/org/units` `{ "name", "parentId?", "description?" }`; `PATCH /api/org/units/:id` — изменить название/родителя/описание (циклы запрещены); `DELETE /api/org/units/:id` — только если нет дочерних подразделений и должностей.
+- `POST /api/org/positions` `{ "unitId", "name", "roleCode?", "ratePerHour", "monthlyHours", "headcount", "description?" }`; `PATCH /api/org/positions/:id` — изменить поля; `DELETE /api/org/positions/:id` — удалить должность и очистить `properties.assigneePositionId` у задач.
+
+**ФСА (функционально-стоимостной анализ, BPM CBOK глава 7):**
+- `PUT /api/fca/params/:diagramId` `{ "frequencyMonth": number, "includeChildren": boolean }` — сохранить частоту запусков процесса в месяц и признак свёртки дочерних процессов.
+- `GET /api/fca/report?diagramId=...` → отчёт: `summary` (трудоёмкость, стоимость на экземпляр и в месяц, FTE, доли VA/BVA/NVA, число неназначенных задач), `tasks`, `byPosition`, `byUnit`, `byValue`, `byProcess` (разрез по иерархии процессов), `warnings`, `params`.
+- Расчёт использует свойства элементов: `durationMin` (длительность на экземпляр, мин), `valueType` (`VA` | `BVA` | `NVA`), `assigneePositionId` (должность из оргструктуры; при отсутствии — сопоставление `role` с названием/кодом должности), `calledDiagramId` (для `callActivity`/`subprocess` — рекурсивная свёртка затрат дочернего процесса при `includeChildren=true`). Ставка = `ratePerHour` должности; стоимость задачи = `durationMin / 60 * ratePerHour`. Задачи `serviceTask`/`scriptTask` без должности считаются автоматизированными (ставка 0). При отсутствии длительности, должности или ставки формируются предупреждения. **Важно:** если у `callActivity`/`subprocess` задана собственная `durationMin`, она учитывается как отдельная задача-вызов (сверх затрат дочернего процесса); для чистой свёртки без двойного счёта у элемента-вызова должны быть только `calledDiagramId` (и при необходимости `documentation`), без `durationMin`/должности. Без `includeChildren` такой вызов учитывается как задача с предупреждениями `missing_duration` / `missing_assignee`.
+- `POST /api/shutdown` — локальная команда корректной остановки сервера (используется CLI `--shutdown` и деинсталлятором); ответ `{ "success": true, "message": "…" }`.
+
 ## 5. Модели данных (SQLite)
 
 ### Таблица `projects`
@@ -635,6 +660,49 @@ CREATE TABLE process_metrics (
 );
 ```
 
+### Таблица `org_units` (организационная структура, глава 10)
+```sql
+CREATE TABLE org_units (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  parent_id TEXT,              -- иерархия подразделений; NULL — корневое
+  description TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+```
+
+### Таблица `org_positions` (должности и ставки для ФСА, главы 7 и 10)
+```sql
+CREATE TABLE org_positions (
+  id TEXT PRIMARY KEY,
+  unit_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role_code TEXT,              -- альтернативный код для сопоставления с properties.role
+  rate_per_hour REAL NOT NULL DEFAULT 0,   -- ставка затрат, ₽/час
+  monthly_hours REAL NOT NULL DEFAULT 160, -- норма часов в месяц
+  headcount INTEGER NOT NULL DEFAULT 1,    -- штатных единиц
+  description TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (unit_id) REFERENCES org_units(id)
+);
+```
+
+### Таблица `fca_params` (параметры ФСА процесса)
+```sql
+CREATE TABLE fca_params (
+  diagram_id TEXT PRIMARY KEY,
+  frequency_month REAL NOT NULL DEFAULT 1, -- частота запусков в месяц
+  include_children INTEGER NOT NULL DEFAULT 1, -- свёртка дочерних процессов
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (diagram_id) REFERENCES diagrams(id)
+);
+```
+
+**Иерархия процессов** отдельной таблицы не требует: связи «родитель → дочерний процесс» хранятся в элементах `callActivity`/`subprocess` через `properties.calledDiagramId` (JSON), что позволяет задавать их и через MCP (`process.add_element`/`process.update_element`), и через UI API. **Свойства элементов для ФСА и структуры:** `properties.assigneePositionId`, `properties.durationMin`, `properties.valueType`, `properties.role`, `properties.calledDiagramId`.
+
 ## 6. Структура репозитория
 
 Фактическая структура на v0.1.0 (плановые каталоги `analyzer/`, `metrics/`, `config/`, `commands.rs`, `src/pages` пока не выделены — их логика находится в `handlers/` и `src/components/`):
@@ -644,32 +712,40 @@ BPM AI Studio/
 ├── src-tauri/                    # Rust бэкенд
 │   ├── Cargo.toml
 │   ├── src/
-│   │   ├── main.rs               # Точка входа: axum, статика, порт, БД, браузер
+│   │   ├── main.rs               # Точка входа: axum, статика, порт, БД, браузер, /api/*, CLI фоновой службы и логирование
 │   │   ├── lib.rs                # Экспорт модулей для тестов
 │   │   ├── mcp_server.rs         # MCP: tools/list, tools/call, JSON-RPC 2.0
-│   │   ├── db/mod.rs             # SQLite схема, миграции (6 таблиц)
+│   │   ├── db/mod.rs             # SQLite схема, миграции (9 таблиц)
 │   │   ├── bpmn_engine/
 │   │   │   ├── mod.rs            # Валидатор, анализ, модель
 │   │   │   ├── model.rs          # Модель BPMN-элементов/потоков
 │   │   │   └── parser.rs         # Парсер и генератор BPMN 2.0 XML (quick-xml)
 │   │   └── handlers/
-│   │       ├── mod.rs            # AppState, ProcessHandlers::dispatch
+│   │       ├── mod.rs            # AppState, ApiError, ProcessHandlers::dispatch
 │   │       ├── process.rs        # create, open, save, экспорт/импорт XML, элементы, validate, analyze
+│   │       ├── registry.rs       # Реестр процессов, иерархия callActivity, привязка дочерних процессов
+│   │       ├── org.rs            # Оргструктура: подразделения, должности, ставки
+│   │       ├── fca.rs            # Функционально-стоимостной анализ (ФСА)
 │   │       ├── idef0.rs          # build_a0, refine, link_to_bpmn
 │   │       ├── kb.rs             # загрузка knowledge/*.md, скоринг, безопасные выдержки
 │   │       ├── templates.rs      # 6 шаблонов процессов, парсинг и наполнение диаграммы
 │   │       └── settings.rs       # system.settings.get/set
-│   ├── tests/mcp_tests.rs        # 12 интеграционных тестов
+│   ├── tests/mcp_tests.rs        # 12 интеграционных тестов MCP
+│   ├── tests/api_tests.rs        # 3 интеграционных теста UI API (реестр, оргструктура, ФСА)
 │   ├── gen/dist/                 # Сборка фронтенда (Vite outDir)
 │   └── tauri.conf.json           # Конфигурация Tauri (на перспективу)
 ├── src/                          # Frontend (React + TypeScript + Vite)
 │   ├── main.tsx, App.tsx         # Точка входа и композиция приложения
 │   ├── index.css                 # Дизайн-система (светлая тема, системные шрифты)
 │   ├── bpmn.ts, types.ts         # Справочник элементов BPMN, типы
+│   ├── api.ts                    # Клиент внутреннего UI API /api/*
 │   ├── components/
 │   │   ├── Canvas.tsx            # SVG-холст: pan/zoom, drag, resize, connect, фигуры
-│   │   ├── Toolbar.tsx           # Палитра элементов (drag-and-drop и клик)
-│   │   ├── PropertiesPanel.tsx   # Инспектор элемента/потока/обзора диаграммы
+│   │   ├── Toolbar.tsx           # Палитра элементов (pointer drag-and-drop и клик)
+│   │   ├── PropertiesPanel.tsx   # Инспектор элемента (роль, должность, длительность, ценность, вызов процесса)
+│   │   ├── ProcessRegistry.tsx   # Реестр процессов, поиск, иерархия вызовов
+│   │   ├── OrgStructure.tsx      # Оргструктура: подразделения, должности, ставки
+│   │   ├── FcaPanel.tsx          # ФСА: отчёт по стоимости, трудоёмкости, ценности
 │   │   ├── ResultsDrawer.tsx     # Вкладки «Проверка» и «Анализ CBOK»
 │   │   ├── KnowledgePanel.tsx    # База знаний BPM CBOK (Markdown-статьи)
 │   │   ├── Modals.tsx            # Создание, импорт, шаблоны, соединение
@@ -756,11 +832,13 @@ BPM AI Studio/
 - **Шаблоны процессов:** `templates.apply` создаёт диаграмму в проекте, парсит XML шаблона и заполняет элементы/потоки (проверено: Order-to-Cash — 6 элементов, 5 потоков; round-trip export → import → validate → analyze).
 - **База знаний:** 9 статей `knowledge/*.md` с YAML frontmatter (8 статей BPM CBOK + статья об инициативе «Неутомимый аналитик»); `knowledge_base.search` ищет по ним, возвращает `file` (и дублирующее `file_path`). `extract_frontmatter` поддерживает LF/CRLF, BOM, пустой frontmatter и обрезанные файлы; `excerpt` строится по символам UTF-8 (исправлена паника на кириллице, покрыта unit- и интеграционным тестами).
 - **Инициатива «Неутомимый аналитик»:** концепция автономного перебора вариантов процесса с сохранением компетенций и передаваемой информации зафиксирована в `README.md`, `AGENTS.md` §1.3, `PROJECT_PLAN.md` (M8), статье `knowledge/09-tireless-analyst.md` и скиле `skills/tireless-analyst/SKILL.md` (протокол перебора, инварианты, правила для ИИ-агента). `process.analyze` статически выявляет петли доработки (rework loops) и передачи работы между ролями (handoffs) как источники потерь времени. Отдельных MCP-инструментов перебора пока нет — контракт требует согласования.
-- **Фронтенд (React + TypeScript + Vite, `src/`):** светлая дизайн-система без внешних шрифтов/CDN; SVG-холст с панорамированием, зумом, fit-to-content, перетаскиванием, изменением размера за 8 ручек, drag-and-drop из палитры, добавлением по клику в свободное место, соединением потоков с условием; инспектор элемента/потока/обзора; выезжающая панель «Проверка»/«Анализ CBOK»; панель «База знаний» с Markdown; модальные окна создания/импорта/шаблонов; тосты; горячие клавиши; автосохранение в SQLite; восстановление последней диаграммы; стартовая цепочка «Начало → Задача → Конец»; на приветственном экране — карточка инициативы «Неутомимый аналитик».
-- **Статика и запуск:** сервер отдаёт `www` (Vite `outDir = src-tauri/gen/dist`), `/favicon.ico` → 204, защита от path traversal (400), `Cache-Control` для ассетов, лимит тела 16 МБ, `/health`. Второй экземпляр на занятом порту открывает уже работающий сервер и выходит. БД по умолчанию — `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db`; при первом запуске автоматически создаётся и мигрируется (старая БД рядом с exe переносится). Переменные окружения: `BPM_PORT`, `BPM_STUDIO_DB_PATH`, `BPM_KNOWLEDGE_DIR`, `BPM_STATIC_DIR`, `BPM_NO_BROWSER`.
-- **Качество кода:** `cargo fmt` применён; `cargo clippy --all-targets` — 0 предупреждений; `cargo test` — 20 тестов (8 unit: 4 парсера + 4 базы знаний; 12 интеграционных в `src-tauri/tests/mcp_tests.rs`) проходят; `npx tsc --noEmit` и `npm run build` проходят без ошибок.
-- **Проверка UI:** портативная раскладка (exe + www + knowledge + data) на порту 3210 проверена headless Edge через CDP: приветствие, создание процесса, добавление элементов, drag, resize, соединение с условием, валидация, анализ, база знаний, шаблоны, перезагрузка с восстановлением — без ошибок консоли.
-- **Установщик:** `installer/bpm_ai_studio.iss` (Inno Setup 7, `PrivilegesRequired=admin`), результат — `installer/output/BPM_AI_Studio_Setup_0.1.0.exe`.
+- **Фронтенд (React + TypeScript + Vite, `src/`):** светлая дизайн-система без внешних шрифтов/CDN; SVG-холст с панорамированием, зумом, fit-to-content, перетаскиванием, изменением размера за 8 ручек, drag-and-drop из палитры (исправлено: `effectAllowed='copyMove'`, приём `application/x-bpm-element`/`text/plain`/`text`, dragenter/dragleave со счётчиком), добавлением по клику в свободное место, соединением потоков с условием; инспектор элемента/потока/обзора с полями ФСА (длительность, тип ценности VA/BVA/NVA, должность) и вызовом процесса (`calledDiagramId`); выезжающая панель «Проверка»/«Анализ CBOK»; верхняя навигация «Холст / Реестр процессов / Оргструктура / ФСА / База знаний» и быстрый переключатель процесса; реестр процессов с поиском, деревом иерархии вызовов, переименованием, удалением, привязкой существующего/созданием нового дочернего процесса; оргструктура (подразделения, должности, ставки, штат); панель ФСА (KPI, доли VA/BVA/NVA, предупреждения, таблицы по должностям, подразделениям, процессам и задачам); панель «База знаний» с Markdown; модальные окна создания/импорта/шаблонов; тосты; горячие клавиши; автосохранение в SQLite; восстановление последней диаграммы; стартовая цепочка «Начало → Задача → Конец»; на приветственном экране — карточка инициативы «Неутомимый аналитик».
+- **Внутренний UI API:** `src-tauri/src/main.rs` (маршруты `/api/*`, `POST /api/shutdown`) + `handlers/registry.rs`, `handlers/org.rs`, `handlers/fca.rs`; клиент — `src/api.ts`. MCP-контракт не менялся (22 инструмента).
+- **Статика и запуск:** сервер отдаёт `www` (Vite `outDir = src-tauri/gen/dist`), `/favicon.ico` → 204, защита от path traversal (400), `Cache-Control` для ассетов, лимит тела 16 МБ, `/health`. Второй экземпляр на занятом порту открывает уже работающий сервер (в интерактивном режиме) и выходит. Release-бинарник под Windows — GUI-subsystem без консольного окна; фоновая служба с автозапуском HKCU Run (`--background`), логи в `%LOCALAPPDATA%\BPM AI Studio\logs\server.log`, остановка `--shutdown`. БД по умолчанию — `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db`; при первом запуске автоматически создаётся и мигрируется (старая БД рядом с exe переносится). Переменные окружения: `BPM_PORT`, `BPM_STUDIO_DB_PATH`, `BPM_KNOWLEDGE_DIR`, `BPM_STATIC_DIR`, `BPM_NO_BROWSER`.
+- **Качество кода:** `cargo fmt` применён; `cargo clippy --all-targets -- -D warnings` — 0 предупреждений; `cargo test` — 23 теста (8 unit: 4 парсера + 4 базы знаний; 12 интеграционных MCP в `src-tauri/tests/mcp_tests.rs`; 3 интеграционных UI API в `src-tauri/tests/api_tests.rs`) проходят; `npx tsc --noEmit` и `npm run build` проходят без ошибок.
+- **Проверка UI:** портативная раскладка (exe + www + knowledge + data) на порту 3210 проверена headless Edge через CDP: приветствие, создание процесса, добавление элементов, drag, resize, соединение с условием, валидация, анализ, база знаний, шаблоны, перезагрузка с восстановлением, drag-and-drop из палитры, навигация по разделам, реестр процессов с иерархией, оргструктура, ФСА с расчётом и редактирование длительности в инспекторе — без ошибок консоли. Также проверены CLI: `--shutdown`, `--install-autostart`, `--uninstall-autostart`, запись логов в файл.
+- **Демо-процесс в рабочей БД:** «Покупка продуктов в магазине на неделю» (13 элементов, 13 потоков, 2 ветки «доставка/магазин», вызов дочернего процесса «Проверка наличия товаров в магазине»), оргструктура «Домашнее хозяйство» (3 должности), параметры ФСА (4 запуска/мес): 145 мин и 1 279,17 ₽ на экземпляр, 11 задач, 0 предупреждений.
+- **Установщик:** `installer/bpm_ai_studio.iss` (Inno Setup 7, `PrivilegesRequired=admin`, `CloseApplications=force`), результат — `installer/output/BPM_AI_Studio_Setup_0.1.0.exe`.
 - **Документация:** `README.md` (английский), `AGENTS.md` (этот файл), `PROJECT_PLAN.md` (русский).
 
 **Известные ограничения (честно):**
@@ -769,7 +847,8 @@ BPM AI Studio/
 - IDEF0-инструменты (`idef0.*`) реализованы на бэкенде, но визуального редактора IDEF0 во фронтенде пока нет.
 - Панель «База знаний» использует статьи, встроенные в бандл при сборке Vite; бэкенд читает `knowledge/*.md` из каталога установки для `knowledge_base.search`.
 - `skills/` содержит первый скил `tireless-analyst/SKILL.md` (протокол «Неутомимого аналитика»); `examples/` пока содержит только `.gitkeep`.
-- Полноценная установка поверх `C:\Program Files (x86)\BPM AI Studio` требует прав администратора (UAC); автоматическая проверка выполнена на портативной копии релизной сборки.
+- Полноценная установка поверх `C:\Program Files (x86)\BPM AI Studio` требует прав администратора (UAC); автоматическая проверка выполнена на портативной копии релизной сборки. В рабочей среде без прав администратора новая версия развёрнута в `%LOCALAPPDATA%\BPM AI Studio\app` с автозапуском HKCU Run; для обновления Program Files нужно запустить новый установщик и подтвердить UAC.
+- «Фоновая служба» — это не SCM-служба Windows (services.msc), а фоновый процесс текущего пользователя без консольного окна с автозапуском при входе (HKCU Run): так он работает с пользовательской БД в `%LOCALAPPDATA%` и не требует пароля учётной записи. Остановка — `bpm-ai-studio.exe --shutdown` или завершение процесса в Диспетчере задач.
 
 ### Оценка готовности к MVP
 
@@ -783,6 +862,9 @@ BPM AI Studio/
 | Подключение любого MCP-агента | ✅ `http://127.0.0.1:3100/mcp` (порт настраивается через `BPM_PORT`) |
 | База знаний BPM CBOK | ✅ 9 статей: 8 CBOK + инициатива «Неутомимый аналитик»; панель в UI + `knowledge_base.search` |
 | Шаблоны процессов | ✅ 6 шаблонов, `templates.apply` создаёт готовую диаграмму |
+| Навигация по процессам и сложная структура | ✅ Реестр процессов, поиск, переименование, удаление, дерево иерархии вызовов (`calledDiagramId`), привязка/создание дочерних процессов |
+| Оргструктура и ФСА (BPM CBOK гл. 7, 10) | ✅ Подразделения, должности, ставки; ABC-отчёт по должностям/подразделениям/процессам/типам ценности, свёртка дочерних процессов |
+| Фоновая служба без окна терминала | ✅ GUI-subsystem exe, автозапуск HKCU Run, логи в файл, `--shutdown` |
 
 ### Требования к окружению для сборки
 
@@ -828,9 +910,14 @@ cargo test
 "C:\Users\<user>\AppData\Local\Programs\Inno Setup 7\ISCC.exe" installer\bpm_ai_studio.iss
 # → installer\output\BPM_AI_Studio_Setup_0.1.0.exe
 
-# Локальный запуск без установки
+# Локальный запуск без установки (debug-сборка пишет логи в консоль)
 $env:BPM_NO_BROWSER = "1"; $env:BPM_PORT = "3100"
-.\target\release\bpm-ai-studio.exe
+.\target\release\bpm-ai-studio.exe --background
+
+# Фоновая служба Windows: автозапуск при входе пользователя (HKCU Run) и управление
+.\target\release\bpm-ai-studio.exe --install-autostart
+.\target\release\bpm-ai-studio.exe --uninstall-autostart
+.\target\release\bpm-ai-studio.exe --shutdown
 ```
 
 ## 11. Критерии готовности MVP
