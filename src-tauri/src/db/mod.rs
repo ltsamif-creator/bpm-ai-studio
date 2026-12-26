@@ -131,6 +131,39 @@ pub fn run_migrations(pool: &DatabasePool) -> Result<(), rusqlite::Error> {
         "#,
     )?;
 
+    // Миграция существующих БД, созданных до появления elements.updated_at:
+    // CREATE TABLE IF NOT EXISTS не добавляет новые колонки в уже существующую таблицу.
+    ensure_column(&conn, "elements", "updated_at", "TEXT")?;
+
     info!("Database migrations completed");
+    Ok(())
+}
+
+/// Добавляет колонку в таблицу, если её ещё нет (идемпотентная миграция для старых БД).
+/// Имена таблицы и колонки задаются только статически из кода миграций.
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), rusqlite::Error> {
+    let exists = {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in names {
+            if name?.eq_ignore_ascii_case(column) {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !exists {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+        ))?;
+        info!("Migration: added column {}.{}", table, column);
+    }
     Ok(())
 }

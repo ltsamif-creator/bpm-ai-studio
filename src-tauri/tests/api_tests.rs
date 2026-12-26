@@ -609,3 +609,113 @@ async fn fca_report_computes_costs_rollup_and_warnings() {
             .expect_err("unknown process params");
     assert_eq!(unknown_process.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn legacy_elements_table_is_migrated_and_updates_work() {
+    // Старая БД пользователя: таблица elements без колонки updated_at.
+    let pool = db::init_pool(":memory:")
+        .await
+        .expect("failed to open in-memory db");
+    {
+        let conn = pool.lock().expect("db lock");
+        conn.execute_batch(
+            "CREATE TABLE elements (
+                id TEXT PRIMARY KEY,
+                diagram_id TEXT NOT NULL,
+                element_type TEXT NOT NULL,
+                name TEXT,
+                x REAL NOT NULL DEFAULT 0,
+                y REAL NOT NULL DEFAULT 0,
+                width REAL NOT NULL DEFAULT 100,
+                height REAL NOT NULL DEFAULT 60,
+                parent_id TEXT,
+                properties TEXT,
+                FOREIGN KEY (diagram_id) REFERENCES diagrams(id)
+            );",
+        )
+        .expect("legacy elements table");
+    }
+
+    db::run_migrations(&pool).expect("migrations on legacy db");
+    db::run_migrations(&pool).expect("migrations must be idempotent");
+    {
+        let conn = pool.lock().expect("db lock");
+        let mut stmt = conn.prepare("PRAGMA table_info(elements)").expect("pragma");
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("table_info rows")
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            columns.iter().any(|column| column == "updated_at"),
+            "updated_at must be added by migration: {columns:?}"
+        );
+    }
+
+    let state = AppState {
+        db: pool,
+        kb: KnowledgeHandlers::new("knowledge"),
+    };
+    let created = ProcessHandlers::dispatch(
+        &state,
+        "process.create",
+        json!({ "name": "Процесс на старой БД" }),
+    )
+    .await;
+    let diagram_id = created["diagramId"]
+        .as_str()
+        .expect("diagramId")
+        .to_string();
+    let added = ProcessHandlers::dispatch(
+        &state,
+        "process.add_element",
+        json!({
+            "diagramId": diagram_id,
+            "elementType": "task",
+            "name": "Задача",
+            "x": 100.0,
+            "y": 200.0
+        }),
+    )
+    .await;
+    let element_id = added["elementId"].as_str().expect("elementId").to_string();
+
+    let patches = [
+        json!({ "x": 240.0 }),
+        json!({ "y": 320.0 }),
+        json!({ "x": 260.0, "y": 340.0 }),
+        json!({ "width": 180.0, "height": 90.0 }),
+        json!({ "name": "Переименовано" }),
+        json!({ "properties": { "role": "manager", "durationMin": 15 } }),
+    ];
+    for (index, patch) in patches.iter().enumerate() {
+        let result = ProcessHandlers::dispatch(
+            &state,
+            "process.update_element",
+            json!({ "diagramId": diagram_id, "elementId": element_id, "patch": patch }),
+        )
+        .await;
+        assert_eq!(
+            result["success"], true,
+            "patch #{index} must succeed: {result}"
+        );
+    }
+
+    let diagram = ProcessHandlers::dispatch(
+        &state,
+        "process.get_diagram",
+        json!({ "diagramId": diagram_id }),
+    )
+    .await;
+    let element = diagram["elements"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == element_id.as_str()))
+        .expect("element must exist");
+    assert_eq!(element["x"].as_f64(), Some(260.0));
+    assert_eq!(element["y"].as_f64(), Some(340.0));
+    assert_eq!(element["width"].as_f64(), Some(180.0));
+    assert_eq!(element["height"].as_f64(), Some(90.0));
+    assert_eq!(element["name"], "Переименовано");
+    assert_eq!(element["properties"]["role"], "manager");
+    assert_eq!(element["properties"]["durationMin"], 15);
+}
