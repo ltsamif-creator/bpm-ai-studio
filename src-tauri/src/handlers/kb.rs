@@ -6,17 +6,14 @@ use tracing::{debug, info};
 
 pub struct KnowledgeBase {
     articles: Vec<KnowledgeArticle>,
-    articles_dir: String,
 }
 
 #[derive(Debug, Clone)]
-struct KnowledgeArticle {
+pub struct KnowledgeArticle {
     id: String,
     title: String,
     tags: Vec<String>,
     audience: Vec<String>,
-    related: Vec<String>,
-    updated: String,
     content: String,
     file_path: String,
 }
@@ -30,7 +27,7 @@ impl KnowledgeBase {
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if path.extension().map_or(false, |e| e == "md") {
+                    if path.extension().is_some_and(|e| e == "md") {
                         if let Some(article) = Self::parse_article(&path) {
                             articles.push(article);
                         }
@@ -39,11 +36,12 @@ impl KnowledgeBase {
             }
         }
 
-        info!("Knowledge base loaded: {} articles from {}", articles.len(), articles_dir);
-        Self {
-            articles,
-            articles_dir: articles_dir.to_string(),
-        }
+        info!(
+            "Knowledge base loaded: {} articles from {}",
+            articles.len(),
+            articles_dir
+        );
+        Self { articles }
     }
 
     fn parse_article(path: &Path) -> Option<KnowledgeArticle> {
@@ -67,41 +65,58 @@ impl KnowledgeBase {
 
         let tags = Self::parse_csv_list(frontmatter.get("tags"));
         let audience = Self::parse_csv_list(frontmatter.get("audience"));
-        let related = Self::parse_csv_list(frontmatter.get("related"));
-        let updated = frontmatter.get("updated").cloned().unwrap_or_default();
 
         Some(KnowledgeArticle {
             id,
             title,
             tags,
             audience,
-            related,
-            updated,
             content: body.trim().to_string(),
             file_path,
         })
     }
 
+    /// Выделяет YAML frontmatter между маркерами `---` и тело статьи.
+    /// Поддерживает переводы строк LF/CRLF, BOM в начале файла и пустой frontmatter;
+    /// некорректные или обрезанные файлы не приводят к панике.
     fn extract_frontmatter(content: &str) -> (HashMap<String, String>, String) {
         let mut map = HashMap::new();
-        let mut body = content.to_string();
+        let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+        let Some(rest) = content
+            .strip_prefix("---\n")
+            .or_else(|| content.strip_prefix("---\r\n"))
+        else {
+            return (map, content.to_string());
+        };
 
-        if content.starts_with("---\n") {
-            if let Some(end_idx) = content[4..].find("\n---") {
-                let fm_section = &content[4..4 + end_idx];
-                body = content[4 + end_idx + 5..].to_string(); // skip "\n---\n"
+        let mut offset = 0usize;
+        let mut closing: Option<(usize, usize)> = None; // (конец frontmatter, начало тела)
+        for line in rest.split_inclusive('\n') {
+            let line_body = line.trim_end_matches(['\r', '\n']);
+            if line_body == "---" {
+                closing = Some((offset, offset + line.len()));
+                break;
+            }
+            offset += line.len();
+        }
 
-                for line in fm_section.lines() {
-                    if let Some(colon_idx) = line.find(':') {
-                        let key = line[..colon_idx].trim().to_string();
-                        let value = line[colon_idx + 1..].trim().trim_matches('"').to_string();
-                        map.insert(key, value);
-                    }
-                }
+        let Some((fm_end, body_start)) = closing else {
+            return (map, rest.to_string());
+        };
+
+        let fm_section = &rest[..fm_end];
+        let body = &rest[body_start..];
+
+        for line in fm_section.lines() {
+            if let Some((key, value)) = line.split_once(':') {
+                map.insert(
+                    key.trim().to_string(),
+                    value.trim().trim_matches('"').to_string(),
+                );
             }
         }
 
-        (map, body)
+        (map, body.to_string())
     }
 
     fn parse_csv_list(value: Option<&String>) -> Vec<String> {
@@ -148,6 +163,7 @@ impl KnowledgeBase {
                         audience: article.audience.clone(),
                         excerpt: Self::make_excerpt(&article.content, &query_terms),
                         score,
+                        file: article.file_path.clone(),
                         file_path: article.file_path.clone(),
                     })
                 } else {
@@ -156,7 +172,11 @@ impl KnowledgeBase {
             })
             .collect();
 
-        results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         if let Some(limit) = limit {
             results.truncate(limit);
@@ -165,11 +185,7 @@ impl KnowledgeBase {
         results
     }
 
-    fn score_article(
-        article: &KnowledgeArticle,
-        query_terms: &[&str],
-        query_lower: &str,
-    ) -> f64 {
+    fn score_article(article: &KnowledgeArticle, query_terms: &[&str], query_lower: &str) -> f64 {
         let mut score: f64 = 0.0;
 
         let title_lower = article.title.to_lowercase();
@@ -206,40 +222,62 @@ impl KnowledgeBase {
     }
 
     fn make_excerpt(content: &str, query_terms: &[&str]) -> String {
-        // Находим первое вхождение любого термина и берем контекст Around него
-        let content_lower = content.to_lowercase();
-        let mut best_pos: Option<usize> = None;
-        let mut best_len = 0;
+        // Ищем вхождение терминов в нижнем регистре, сохраняя карту обратно к
+        // исходным символам: срезы строк делаем только по индексам символов,
+        // чтобы не разорвать многобайтовый UTF-8 (кириллица и другие алфавиты).
+        let original_chars: Vec<char> = content.chars().collect();
+        let mut lower = String::new();
+        let mut lower_to_original: Vec<usize> = Vec::new();
+        for (original_idx, ch) in original_chars.iter().enumerate() {
+            for lower_ch in ch.to_lowercase() {
+                lower.push(lower_ch);
+                lower_to_original.push(original_idx);
+            }
+        }
 
+        let mut best: Option<(usize, usize)> = None; // (индекс символа в lower, длина термина в символах)
         for term in query_terms {
-            if let Some(pos) = content_lower.find(term) {
-                if best_pos.map_or(true, |bp| pos < bp) {
-                    best_pos = Some(pos);
-                    best_len = term.len();
+            if term.is_empty() {
+                continue;
+            }
+            if let Some(byte_pos) = lower.find(term) {
+                let lower_char_idx = lower[..byte_pos].chars().count();
+                if best.is_none_or(|(bp, _)| lower_char_idx < bp) {
+                    best = Some((lower_char_idx, term.chars().count()));
                 }
             }
         }
 
-        match best_pos {
-            Some(pos) => {
-                let start = pos.saturating_sub(120);
-                let end = (pos + best_len + 120).min(content.len());
-                let excerpt = &content[start..end];
-                if start > 0 {
+        const CONTEXT_CHARS: usize = 120;
+
+        match best {
+            Some((lower_start, term_chars)) => {
+                let original_start = lower_to_original.get(lower_start).copied().unwrap_or(0);
+                let original_end = lower_to_original
+                    .get(lower_start + term_chars)
+                    .copied()
+                    .unwrap_or(original_chars.len());
+                let start = original_start.saturating_sub(CONTEXT_CHARS);
+                let end = (original_end + CONTEXT_CHARS).min(original_chars.len());
+                let excerpt: String = original_chars[start..end].iter().collect();
+                if start > 0 && end < original_chars.len() {
                     format!("...{}...", excerpt)
-                } else if end < content.len() {
+                } else if start > 0 {
+                    format!("...{}", excerpt)
+                } else if end < original_chars.len() {
                     format!("{}...", excerpt)
                 } else {
-                    excerpt.to_string()
+                    excerpt
                 }
             }
             None => {
                 // Вернем начало статьи
-                let end = 200.min(content.len());
-                if end < content.len() {
-                    format!("{}...", &content[..end])
+                let end = 200.min(original_chars.len());
+                let excerpt: String = original_chars[..end].iter().collect();
+                if end < original_chars.len() {
+                    format!("{}...", excerpt)
                 } else {
-                    content.to_string()
+                    excerpt
                 }
             }
         }
@@ -255,13 +293,16 @@ impl KnowledgeBase {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-struct SearchResult {
+pub struct SearchResult {
     id: String,
     title: String,
     tags: Vec<String>,
     audience: Vec<String>,
     excerpt: String,
     score: f64,
+    /// Путь к файлу статьи — каноничное поле контракта `knowledge_base.search`.
+    file: String,
+    /// Дублирующее поле для обратной совместимости с ранними клиентами.
     file_path: String,
 }
 
@@ -278,22 +319,98 @@ impl KnowledgeHandlers {
     }
 
     pub async fn search(&self, args: Value) -> Result<Value, Value> {
-        let query = args.get("query")
+        let query = args
+            .get("query")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'query'" }))?;
 
-        let limit = args.get("limit")
+        let limit = args
+            .get("limit")
             .and_then(|v| v.as_u64())
             .map(|v| v as usize);
 
         let results = self.kb.search(query, limit);
 
-        debug!("knowledge_base.search: query='{}' results={}", query, results.len());
+        debug!(
+            "knowledge_base.search: query='{}' results={}",
+            query,
+            results.len()
+        );
 
         Ok(json!({
             "results": results,
             "query": query,
             "count": results.len()
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn make_excerpt_handles_cyrillic_boundaries() {
+        // Кириллица занимает по 2 байта на символ: срез по байтовому смещению
+        // в середине слова ранее приводил к панике.
+        let content = format!(
+            "{}узкие места и потери{}",
+            "Процессный подход к управлению организацией. ".repeat(6),
+            " в деятельности подразделений и на стыках между отделами.".repeat(6)
+        );
+        let excerpt = KnowledgeBase::make_excerpt(&content, &["узкие места"]);
+        assert!(excerpt.contains("узкие места"));
+        assert!(excerpt.starts_with("..."));
+        assert!(excerpt.ends_with("..."));
+        // Проверяем, что результат — корректный UTF-8 и не превышает разумный размер.
+        assert!(excerpt.chars().count() <= 2 * 120 + "узкие места".chars().count() + 8);
+    }
+
+    #[test]
+    fn make_excerpt_handles_uppercase_and_no_match() {
+        let content = "Начало статьи про управление процессами. ".repeat(10);
+        let fallback = KnowledgeBase::make_excerpt(&content, &["отсутствующий термин"]);
+        assert!(fallback.ends_with("..."));
+        assert!(fallback.chars().count() <= 203);
+
+        let found = KnowledgeBase::make_excerpt(&content, &["управление процессами"]);
+        assert!(found.contains("управление процессами"));
+    }
+
+    #[test]
+    fn make_excerpt_works_for_non_cyrillic_unicode() {
+        let content = "İstanbul iş süreçleri yönetimi ".repeat(20) + "darboğaz analizi";
+        let excerpt = KnowledgeBase::make_excerpt(&content, &["darboğaz"]);
+        assert!(excerpt.contains("darboğaz"));
+    }
+
+    #[test]
+    fn extract_frontmatter_handles_lf_crlf_bom_and_truncated_files() {
+        let lf = "---\nid: a\ntitle: \"Процесс\"\ntags: [bpmn, cbok]\n---\nТекст статьи";
+        let (fm, body) = KnowledgeBase::extract_frontmatter(lf);
+        assert_eq!(fm.get("id").map(String::as_str), Some("a"));
+        assert_eq!(fm.get("title").map(String::as_str), Some("Процесс"));
+        assert_eq!(body, "Текст статьи");
+
+        let crlf = "---\r\nid: b\r\ntitle: Процесс\r\n---\r\nТекст";
+        let (fm, body) = KnowledgeBase::extract_frontmatter(crlf);
+        assert_eq!(fm.get("id").map(String::as_str), Some("b"));
+        assert_eq!(body, "Текст");
+
+        let bom = "\u{feff}---\nid: c\n---\nТело";
+        let (fm, body) = KnowledgeBase::extract_frontmatter(bom);
+        assert_eq!(fm.get("id").map(String::as_str), Some("c"));
+        assert_eq!(body, "Тело");
+
+        // Обрезанный файл без закрывающего маркера не паникует
+        let truncated = "---\nid: d";
+        let (fm, body) = KnowledgeBase::extract_frontmatter(truncated);
+        assert!(fm.is_empty());
+        assert_eq!(body, "id: d");
+
+        let plain = "Просто текст без frontmatter";
+        let (fm, body) = KnowledgeBase::extract_frontmatter(plain);
+        assert!(fm.is_empty());
+        assert_eq!(body, plain);
     }
 }

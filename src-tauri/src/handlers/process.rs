@@ -1,22 +1,36 @@
+use crate::bpmn_engine::parser::{generate_bpmn_xml, parse_bpmn_xml, ParsedDiagram};
 use crate::handlers::AppState;
 use chrono::Utc;
 use rusqlite::params;
 use rusqlite::OptionalExtension;
-use serde_json::{json, Value, Map};
-use uuid::Uuid;
+use serde_json::{json, Map, Value};
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 pub struct ProcessHandlers;
 
 impl ProcessHandlers {
     /// Создать новый пустой BPMN 2.0 процесс
     pub async fn create(state: &AppState, args: Value) -> Result<Value, Value> {
-        let name = args.get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Новый процесс")
-            .to_string();
-
         let bpmn_xml = args.get("bpmn_xml").and_then(|v| v.as_str());
+
+        // Если передан готовый BPMN XML — разбираем его заранее, чтобы не создавать
+        // неполную запись при ошибке парсинга.
+        let parsed_input = match bpmn_xml {
+            Some(xml) => Some(parse_bpmn_xml(xml).map_err(
+                |e| json!({ "code": -32603, "message": format!("Invalid BPMN 2.0 XML: {}", e) }),
+            )?),
+            None => None,
+        };
+
+        let name = args
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| parsed_input.as_ref().and_then(|p| p.name.clone()))
+            .unwrap_or_else(|| "Новый процесс".to_string());
 
         let process_id = Uuid::new_v4().to_string();
         let diagram_id = Uuid::new_v4().to_string();
@@ -61,19 +75,31 @@ impl ProcessHandlers {
         )
         .map_err(|e| json!({ "code": -32603, "message": format!("Failed to insert diagram: {}", e) }))?;
 
-        info!("process.create: processId={} diagramId={} name='{}'", process_id, diagram_id, name);
+        let (element_count, flow_count) = match &parsed_input {
+            Some(parsed) => Self::insert_parsed(&conn, &diagram_id, parsed)?,
+            None => (0, 0),
+        };
+
+        info!(
+            "process.create: processId={} diagramId={} name='{}' elements={} flows={}",
+            process_id, diagram_id, name, element_count, flow_count
+        );
 
         Ok(json!({
             "processId": process_id,
             "diagramId": diagram_id,
+            "name": name,
             "xml": xml,
+            "elementCount": element_count,
+            "flowCount": flow_count,
             "message": format!("Процесс '{}' создан", name)
         }))
     }
 
     /// Открыть существующий проект/диаграмму по diagramId
     pub async fn open(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
@@ -126,7 +152,9 @@ impl ProcessHandlers {
                     }));
                 }
                 Err(_) => {
-                    return Err(json!({ "code": -32603, "message": format!("Диаграмма не найдена по пути: {}", fp) }));
+                    return Err(
+                        json!({ "code": -32603, "message": format!("Диаграмма не найдена по пути: {}", fp) }),
+                    );
                 }
             }
         }
@@ -172,13 +200,16 @@ impl ProcessHandlers {
                     "message": "Диаграмма открыта"
                 }))
             }
-            Err(_) => Err(json!({ "code": -32603, "message": format!("Диаграмма с id {} не найдена", diagram_id) })),
+            Err(_) => Err(
+                json!({ "code": -32603, "message": format!("Диаграмма с id {} не найдена", diagram_id) }),
+            ),
         }
     }
 
     /// Сохранить диаграмму в файл (локально)
     pub async fn save(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
@@ -195,7 +226,10 @@ impl ProcessHandlers {
             .map_err(|e| json!({ "code": -32603, "message": format!("Failed to update project path: {}", e) }))?;
         }
 
-        info!("process.save: diagramId={} filePath={:?}", diagram_id, file_path);
+        info!(
+            "process.save: diagramId={} filePath={:?}",
+            diagram_id, file_path
+        );
 
         Ok(json!({
             "success": true,
@@ -207,25 +241,64 @@ impl ProcessHandlers {
 
     /// Экспорт в BPMN 2.0 XML
     pub async fn export_xml(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
         let conn = state.db.lock().expect("database pool poisoned");
 
-        let xml: Option<String> = conn.query_row(
-            "SELECT bpmn_xml FROM diagrams WHERE id = ?1",
-            params![diagram_id],
-            |row| row.get(0),
-        ).optional()
-        .map_err(|e| json!({ "code": -32603, "message": format!("Database error: {}", e) }))?;
+        let meta: Option<(String, String, Option<String>)> = conn
+            .query_row(
+                "SELECT d.name, d.project_id, d.bpmn_xml FROM diagrams d WHERE d.id = ?1",
+                params![diagram_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| json!({ "code": -32603, "message": format!("Database error: {}", e) }))?;
 
-        let xml = match xml {
-            Some(x) => x,
-            None => {
-                // Генерируем базовый XML, если в БД ничего нет
-                Self::default_bpmn_xml("Процесс", diagram_id)
+        let (diagram_name, project_id, stored_xml) = match meta {
+            Some(meta) => meta,
+            None => ("Процесс".to_string(), diagram_id.to_string(), None),
+        };
+
+        let elements = if stored_xml.is_some()
+            || conn
+                .query_row(
+                    "SELECT COUNT(*) FROM elements WHERE diagram_id = ?1",
+                    params![diagram_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                > 0
+        {
+            Self::load_elements(&conn, diagram_id)?
+        } else {
+            Vec::new()
+        };
+
+        let xml = if elements.is_empty() {
+            match stored_xml {
+                Some(x) if !x.trim().is_empty() => x,
+                _ => Self::default_bpmn_xml(&diagram_name, &project_id),
             }
+        } else {
+            let flows = Self::load_flows(&conn, diagram_id)?;
+            let generated = generate_bpmn_xml(&project_id, &diagram_name, &elements, &flows);
+            // Синхронизируем сохранённый XML с актуальным состоянием диаграммы
+            if let Err(e) = conn.execute(
+                "UPDATE diagrams SET bpmn_xml = ?1, updated_at = ?2 WHERE id = ?3",
+                params![generated, Utc::now().to_rfc3339(), diagram_id],
+            ) {
+                warn!("process.export_xml: failed to update stored XML: {}", e);
+            }
+            generated
         };
 
         debug!("process.export_xml: diagramId={}", diagram_id);
@@ -238,13 +311,10 @@ impl ProcessHandlers {
 
     /// Импорт BPMN 2.0 XML
     pub async fn import_xml(state: &AppState, args: Value) -> Result<Value, Value> {
-        let xml = args.get("xml")
+        let xml = args
+            .get("xml")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'xml'" }))?;
-
-        let diagram_id = Uuid::new_v4().to_string();
-        let process_id = Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
 
         let valid = xml.contains("bpmn:definitions") || xml.contains("definitions");
 
@@ -253,6 +323,22 @@ impl ProcessHandlers {
             return Err(json!({ "code": -32603, "message": "Invalid BPMN 2.0 XML" }));
         }
 
+        // Разбираем XML до записи в БД, чтобы не оставлять пустых диаграмм при ошибке
+        let parsed = parse_bpmn_xml(xml).map_err(|e| {
+            warn!("process.import_xml: XML parse error: {}", e);
+            json!({ "code": -32603, "message": format!("Invalid BPMN 2.0 XML: {}", e) })
+        })?;
+
+        let process_name = parsed
+            .name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Импортированный процесс".to_string());
+
+        let diagram_id = Uuid::new_v4().to_string();
+        let process_id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
         let conn = state.db.lock().expect("database pool poisoned");
 
         conn.execute(
@@ -260,7 +346,7 @@ impl ProcessHandlers {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 process_id,
-                "Импортированный процесс",
+                process_name,
                 "",
                 None::<String>,
                 None::<String>,
@@ -277,7 +363,7 @@ impl ProcessHandlers {
             params![
                 diagram_id,
                 process_id,
-                "Импортированный процесс",
+                process_name,
                 "bpmn",
                 xml,
                 None::<String>,
@@ -287,35 +373,53 @@ impl ProcessHandlers {
         )
         .map_err(|e| json!({ "code": -32603, "message": format!("Failed to insert diagram: {}", e) }))?;
 
-        info!("process.import_xml: diagramId={} xml_len={}", diagram_id, xml.len());
+        let (element_count, flow_count) = Self::insert_parsed(&conn, &diagram_id, &parsed)?;
+
+        info!(
+            "process.import_xml: diagramId={} xml_len={} elements={} flows={}",
+            diagram_id,
+            xml.len(),
+            element_count,
+            flow_count
+        );
 
         Ok(json!({
             "diagramId": diagram_id,
-            "elementCount": 0,
-            "flowCount": 0,
-            "message": "BPMN XML импортирован"
+            "processId": process_id,
+            "name": process_name,
+            "elementCount": element_count,
+            "flowCount": flow_count,
+            "message": format!("Импортировано элементов: {}, потоков: {}", element_count, flow_count)
         }))
     }
 
     /// Добавить элемент на холст (в БД)
     pub async fn add_element(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
-        let element_type = args.get("elementType")
+        let element_type = args
+            .get("elementType")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'elementType'" }))?;
 
-        let x = args.get("x")
+        let x = args
+            .get("x")
             .and_then(|v| v.as_f64())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing or invalid 'x'" }))?;
 
-        let y = args.get("y")
+        let y = args
+            .get("y")
             .and_then(|v| v.as_f64())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing or invalid 'y'" }))?;
 
-        let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = args
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let width = args.get("width").and_then(|v| v.as_f64()).unwrap_or(100.0);
         let height = args.get("height").and_then(|v| v.as_f64()).unwrap_or(60.0);
         let parent_id = args.get("parentId").and_then(|v| v.as_str());
@@ -344,7 +448,10 @@ impl ProcessHandlers {
         )
         .map_err(|e| json!({ "code": -32603, "message": format!("Failed to insert element: {}", e) }))?;
 
-        info!("process.add_element: elementId={} type={} diagramId={}", element_id, element_type, diagram_id);
+        info!(
+            "process.add_element: elementId={} type={} diagramId={}",
+            element_id, element_type, diagram_id
+        );
 
         Ok(json!({
             "elementId": element_id,
@@ -354,19 +461,23 @@ impl ProcessHandlers {
 
     /// Соединить два элемента потоком
     pub async fn connect(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
-        let source_id = args.get("sourceId")
+        let source_id = args
+            .get("sourceId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'sourceId'" }))?;
 
-        let target_id = args.get("targetId")
+        let target_id = args
+            .get("targetId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'targetId'" }))?;
 
-        let flow_type = args.get("flowType")
+        let flow_type = args
+            .get("flowType")
             .and_then(|v| v.as_str())
             .unwrap_or("sequenceFlow");
 
@@ -393,7 +504,10 @@ impl ProcessHandlers {
         )
         .map_err(|e| json!({ "code": -32603, "message": format!("Failed to insert flow: {}", e) }))?;
 
-        info!("process.connect: flowId={} source={} target={}", flow_id, source_id, target_id);
+        info!(
+            "process.connect: flowId={} source={} target={}",
+            flow_id, source_id, target_id
+        );
 
         Ok(json!({
             "flowId": flow_id,
@@ -403,31 +517,37 @@ impl ProcessHandlers {
 
     /// Частичное обновление свойств элемента
     pub async fn update_element(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
-        let element_id = args.get("elementId")
+        let element_id = args
+            .get("elementId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'elementId'" }))?;
 
-        let patch = args.get("patch")
+        let patch = args
+            .get("patch")
             .and_then(|v| v.as_object())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing or invalid 'patch'" }))?;
 
         let conn = state.db.lock().expect("database pool poisoned");
 
         // Проверяем, что элемент существует
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM elements WHERE id = ?1 AND diagram_id = ?2",
-            params![element_id, diagram_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| json!({ "code": -32603, "message": format!("Database error: {}", e) }))?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM elements WHERE id = ?1 AND diagram_id = ?2",
+                params![element_id, diagram_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| json!({ "code": -32603, "message": format!("Database error: {}", e) }))?;
         let exists = count > 0;
 
         if !exists {
-            return Err(json!({ "code": -32603, "message": format!("Элемент {} не найден в диаграмме {}", element_id, diagram_id) }));
+            return Err(
+                json!({ "code": -32603, "message": format!("Элемент {} не найден в диаграмме {}", element_id, diagram_id) }),
+            );
         }
 
         // Собираем динамический UPDATE на основе полей в patch
@@ -482,25 +602,37 @@ impl ProcessHandlers {
             conn.execute(
                 "UPDATE elements SET name = ?1, updated_at = ?2 WHERE id = ?3 AND diagram_id = ?4",
                 params![name, Utc::now().to_rfc3339(), element_id, diagram_id],
-            ).map_err(|e| json!({ "code": -32603, "message": format!("Failed to update name: {}", e) }))?;
+            )
+            .map_err(
+                |e| json!({ "code": -32603, "message": format!("Failed to update name: {}", e) }),
+            )?;
         }
         if let Some(x) = patch.get("x").and_then(|v| v.as_f64()) {
             conn.execute(
                 "UPDATE elements SET x = ?1, updated_at = ?2 WHERE id = ?3 AND diagram_id = ?4",
                 params![x, Utc::now().to_rfc3339(), element_id, diagram_id],
-            ).map_err(|e| json!({ "code": -32603, "message": format!("Failed to update x: {}", e) }))?;
+            )
+            .map_err(
+                |e| json!({ "code": -32603, "message": format!("Failed to update x: {}", e) }),
+            )?;
         }
         if let Some(y) = patch.get("y").and_then(|v| v.as_f64()) {
             conn.execute(
                 "UPDATE elements SET y = ?1, updated_at = ?2 WHERE id = ?3 AND diagram_id = ?4",
                 params![y, Utc::now().to_rfc3339(), element_id, diagram_id],
-            ).map_err(|e| json!({ "code": -32603, "message": format!("Failed to update y: {}", e) }))?;
+            )
+            .map_err(
+                |e| json!({ "code": -32603, "message": format!("Failed to update y: {}", e) }),
+            )?;
         }
         if let Some(width) = patch.get("width").and_then(|v| v.as_f64()) {
             conn.execute(
                 "UPDATE elements SET width = ?1, updated_at = ?2 WHERE id = ?3 AND diagram_id = ?4",
                 params![width, Utc::now().to_rfc3339(), element_id, diagram_id],
-            ).map_err(|e| json!({ "code": -32603, "message": format!("Failed to update width: {}", e) }))?;
+            )
+            .map_err(
+                |e| json!({ "code": -32603, "message": format!("Failed to update width: {}", e) }),
+            )?;
         }
         if let Some(height) = patch.get("height").and_then(|v| v.as_f64()) {
             conn.execute(
@@ -515,7 +647,10 @@ impl ProcessHandlers {
             ).map_err(|e| json!({ "code": -32603, "message": format!("Failed to update properties: {}", e) }))?;
         }
 
-        info!("process.update_element: elementId={} diagramId={}", element_id, diagram_id);
+        info!(
+            "process.update_element: elementId={} diagramId={}",
+            element_id, diagram_id
+        );
 
         Ok(json!({
             "success": true,
@@ -525,11 +660,13 @@ impl ProcessHandlers {
 
     /// Удалить элемент и все связанные с ним потоки
     pub async fn delete_element(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
-        let element_id = args.get("elementId")
+        let element_id = args
+            .get("elementId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'elementId'" }))?;
 
@@ -540,7 +677,9 @@ impl ProcessHandlers {
             "DELETE FROM flows WHERE (source_id = ?1 OR target_id = ?1) AND diagram_id = ?2",
             params![element_id, diagram_id],
         )
-        .map_err(|e| json!({ "code": -32603, "message": format!("Failed to delete flows: {}", e) }))?;
+        .map_err(
+            |e| json!({ "code": -32603, "message": format!("Failed to delete flows: {}", e) }),
+        )?;
 
         // Удаляем сам элемент
         let deleted = conn.execute(
@@ -550,10 +689,15 @@ impl ProcessHandlers {
         .map_err(|e| json!({ "code": -32603, "message": format!("Failed to delete element: {}", e) }))?;
 
         if deleted == 0 {
-            return Err(json!({ "code": -32603, "message": format!("Элемент {} не найден", element_id) }));
+            return Err(
+                json!({ "code": -32603, "message": format!("Элемент {} не найден", element_id) }),
+            );
         }
 
-        info!("process.delete_element: elementId={} diagramId={}", element_id, diagram_id);
+        info!(
+            "process.delete_element: elementId={} diagramId={}",
+            element_id, diagram_id
+        );
 
         Ok(json!({
             "success": true,
@@ -563,11 +707,13 @@ impl ProcessHandlers {
 
     /// Клонировать элемент
     pub async fn clone_element(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
-        let source_id = args.get("sourceId")
+        let source_id = args
+            .get("sourceId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'sourceId'" }))?;
 
@@ -600,14 +746,17 @@ impl ProcessHandlers {
         let (element_type, orig_name, orig_x, orig_y, width, height, parent_id, properties) =
             match row {
                 Ok(r) => r,
-                Err(_) => return Err(json!({ "code": -32603, "message": format!("Исходный элемент {} не найден", source_id) })),
+                Err(_) => {
+                    return Err(
+                        json!({ "code": -32603, "message": format!("Исходный элемент {} не найден", source_id) }),
+                    )
+                }
             };
 
         let new_id = Uuid::new_v4().to_string();
         let new_name = name.unwrap_or(&format!("Копия {}", orig_name)).to_string();
         let new_x = x.unwrap_or(orig_x + 20.0);
         let new_y = y.unwrap_or(orig_y + 20.0);
-        let now = Utc::now().to_rfc3339();
 
         conn.execute(
             "INSERT INTO elements (id, diagram_id, element_type, name, x, y, width, height, parent_id, properties)
@@ -627,7 +776,10 @@ impl ProcessHandlers {
         )
         .map_err(|e| json!({ "code": -32603, "message": format!("Failed to clone element: {}", e) }))?;
 
-        info!("process.clone_element: sourceId={} newId={} diagramId={}", source_id, new_id, diagram_id);
+        info!(
+            "process.clone_element: sourceId={} newId={} diagramId={}",
+            source_id, new_id, diagram_id
+        );
 
         Ok(json!({
             "elementId": new_id,
@@ -637,7 +789,8 @@ impl ProcessHandlers {
 
     /// Получить полную модель диаграммы
     pub async fn get_diagram(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
@@ -647,12 +800,14 @@ impl ProcessHandlers {
         let flows = Self::load_flows(&conn, diagram_id)?;
 
         // Пул и дорожки выгружаются как отдельные группы (по element_type)
-        let pools: Vec<Value> = elements.iter()
+        let pools: Vec<Value> = elements
+            .iter()
             .filter(|e| e.get("elementType").and_then(|v| v.as_str()) == Some("pool"))
             .cloned()
             .collect();
 
-        let lanes: Vec<Value> = elements.iter()
+        let lanes: Vec<Value> = elements
+            .iter()
             .filter(|e| e.get("elementType").and_then(|v| v.as_str()) == Some("lane"))
             .cloned()
             .collect();
@@ -670,11 +825,13 @@ impl ProcessHandlers {
 
     /// Статическая валидация BPMN-диаграммы
     pub async fn validate(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
-        let severity = args.get("severity")
+        let severity = args
+            .get("severity")
             .and_then(|v| v.as_str())
             .unwrap_or("all");
 
@@ -706,9 +863,9 @@ impl ProcessHandlers {
         }
 
         // Правило 1: есть хотя бы один startEvent
-        let has_start = elements.iter().any(|e| {
-            e.get("elementType").and_then(|v| v.as_str()) == Some("startEvent")
-        });
+        let has_start = elements
+            .iter()
+            .any(|e| e.get("elementType").and_then(|v| v.as_str()) == Some("startEvent"));
         if !has_start {
             errors.push(json!({
                 "elementId": null,
@@ -719,9 +876,9 @@ impl ProcessHandlers {
         }
 
         // Правило 2: есть хотя бы один endEvent
-        let has_end = elements.iter().any(|e| {
-            e.get("elementType").and_then(|v| v.as_str()) == Some("endEvent")
-        });
+        let has_end = elements
+            .iter()
+            .any(|e| e.get("elementType").and_then(|v| v.as_str()) == Some("endEvent"));
         if !has_end {
             errors.push(json!({
                 "elementId": null,
@@ -791,7 +948,13 @@ impl ProcessHandlers {
 
         let valid = errors.is_empty();
 
-        info!("process.validate: diagramId={} valid={} errors={} warnings={}", diagram_id, valid, errors.len(), warnings.len());
+        info!(
+            "process.validate: diagramId={} valid={} errors={} warnings={}",
+            diagram_id,
+            valid,
+            errors.len(),
+            warnings.len()
+        );
 
         Ok(json!({
             "valid": valid,
@@ -802,11 +965,13 @@ impl ProcessHandlers {
 
     /// Статический анализ процесса по методологии BPM CBOK (глава 5)
     pub async fn analyze(state: &AppState, args: Value) -> Result<Value, Value> {
-        let diagram_id = args.get("diagramId")
+        let diagram_id = args
+            .get("diagramId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'diagramId'" }))?;
 
-        let _depth = args.get("depth")
+        let _depth = args
+            .get("depth")
             .and_then(|v| v.as_str())
             .unwrap_or("basic");
 
@@ -852,9 +1017,16 @@ impl ProcessHandlers {
             }
 
             // Задача без assigned role (в properties нет role)
-            if etype == "task" || etype == "userTask" || etype == "serviceTask" || etype == "scriptTask" {
+            if etype == "task"
+                || etype == "userTask"
+                || etype == "serviceTask"
+                || etype == "scriptTask"
+            {
                 let empty_map = Map::new();
-                let props = e.get("properties").and_then(|v| v.as_object()).unwrap_or(&empty_map);
+                let props = e
+                    .get("properties")
+                    .and_then(|v| v.as_object())
+                    .unwrap_or(&empty_map);
                 if props.get("role").is_none() {
                     questions.push(json!({
                         "id": Uuid::new_v4().to_string(),
@@ -946,7 +1118,13 @@ impl ProcessHandlers {
             "qualityAxis": null
         });
 
-        info!("process.analyze: diagramId={} bottlenecks={} questions={} suggestions={}", diagram_id, bottlenecks.len(), questions.len(), suggestions.len());
+        info!(
+            "process.analyze: diagramId={} bottlenecks={} questions={} suggestions={}",
+            diagram_id,
+            bottlenecks.len(),
+            questions.len(),
+            suggestions.len()
+        );
 
         // Сохраняем отчёт анализа в БД
         let report_id = Uuid::new_v4().to_string();
@@ -978,6 +1156,89 @@ impl ProcessHandlers {
 
     // --- Вспомогательные методы ---
 
+    /// Записать разобранную BPMN-диаграмму (элементы и потоки) в БД.
+    /// ID элементов и потоков перегенерируются, чтобы избежать конфликтов
+    /// при повторном импорте одного и того же XML.
+    pub(crate) fn insert_parsed(
+        conn: &rusqlite::Connection,
+        diagram_id: &str,
+        parsed: &ParsedDiagram,
+    ) -> Result<(usize, usize), Value> {
+        use std::collections::HashMap;
+
+        let mut id_map: HashMap<&str, String> = HashMap::new();
+        for element in &parsed.elements {
+            id_map.insert(element.id.as_str(), Uuid::new_v4().to_string());
+        }
+
+        let mut element_count = 0usize;
+        for element in &parsed.elements {
+            let Some(new_id) = id_map.get(element.id.as_str()) else {
+                continue;
+            };
+            let parent_id = element
+                .parent_id
+                .as_deref()
+                .and_then(|parent| id_map.get(parent))
+                .cloned();
+            conn.execute(
+                "INSERT INTO elements (id, diagram_id, element_type, name, x, y, width, height, parent_id, properties)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    new_id,
+                    diagram_id,
+                    element.element_type,
+                    element.name,
+                    element.x,
+                    element.y,
+                    element.width,
+                    element.height,
+                    parent_id,
+                    element.properties.to_string()
+                ],
+            )
+            .map_err(|e| {
+                json!({ "code": -32603, "message": format!("Failed to insert imported element: {}", e) })
+            })?;
+            element_count += 1;
+        }
+
+        let mut flow_count = 0usize;
+        for flow in &parsed.flows {
+            let (Some(source_id), Some(target_id)) = (
+                id_map.get(flow.source_id.as_str()),
+                id_map.get(flow.target_id.as_str()),
+            ) else {
+                continue;
+            };
+            let new_flow_id = Uuid::new_v4().to_string();
+            let waypoints: Vec<Value> = flow
+                .waypoints
+                .iter()
+                .map(|(x, y)| json!({ "x": x, "y": y }))
+                .collect();
+            conn.execute(
+                "INSERT INTO flows (id, diagram_id, source_id, target_id, flow_type, condition_expression, waypoints)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    new_flow_id,
+                    diagram_id,
+                    source_id,
+                    target_id,
+                    flow.flow_type,
+                    flow.condition_expression,
+                    json!(waypoints).to_string()
+                ],
+            )
+            .map_err(|e| {
+                json!({ "code": -32603, "message": format!("Failed to insert imported flow: {}", e) })
+            })?;
+            flow_count += 1;
+        }
+
+        Ok((element_count, flow_count))
+    }
+
     fn load_elements(conn: &rusqlite::Connection, diagram_id: &str) -> Result<Vec<Value>, Value> {
         let mut stmt = conn.prepare(
             "SELECT id, element_type, name, x, y, width, height, parent_id, properties FROM elements WHERE diagram_id = ?1"
@@ -1001,7 +1262,9 @@ impl ProcessHandlers {
 
         let mut result = Vec::new();
         for r in rows {
-            result.push(r.map_err(|e| json!({ "code": -32603, "message": format!("Failed to read element: {}", e) }))?);
+            result.push(r.map_err(
+                |e| json!({ "code": -32603, "message": format!("Failed to read element: {}", e) }),
+            )?);
         }
         Ok(result)
     }
@@ -1026,7 +1289,9 @@ impl ProcessHandlers {
 
         let mut result = Vec::new();
         for r in rows {
-            result.push(r.map_err(|e| json!({ "code": -32603, "message": format!("Failed to read flow: {}", e) }))?);
+            result.push(r.map_err(
+                |e| json!({ "code": -32603, "message": format!("Failed to read flow: {}", e) }),
+            )?);
         }
         Ok(result)
     }
@@ -1069,14 +1334,28 @@ impl ProcessHandlers {
             "process.create" => Self::create(state, arguments).await.unwrap_or_else(|e| e),
             "process.open" => Self::open(state, arguments).await.unwrap_or_else(|e| e),
             "process.save" => Self::save(state, arguments).await.unwrap_or_else(|e| e),
-            "process.export_xml" => Self::export_xml(state, arguments).await.unwrap_or_else(|e| e),
-            "process.import_xml" => Self::import_xml(state, arguments).await.unwrap_or_else(|e| e),
-            "process.add_element" => Self::add_element(state, arguments).await.unwrap_or_else(|e| e),
+            "process.export_xml" => Self::export_xml(state, arguments)
+                .await
+                .unwrap_or_else(|e| e),
+            "process.import_xml" => Self::import_xml(state, arguments)
+                .await
+                .unwrap_or_else(|e| e),
+            "process.add_element" => Self::add_element(state, arguments)
+                .await
+                .unwrap_or_else(|e| e),
             "process.connect" => Self::connect(state, arguments).await.unwrap_or_else(|e| e),
-            "process.update_element" => Self::update_element(state, arguments).await.unwrap_or_else(|e| e),
-            "process.delete_element" => Self::delete_element(state, arguments).await.unwrap_or_else(|e| e),
-            "process.clone_element" => Self::clone_element(state, arguments).await.unwrap_or_else(|e| e),
-            "process.get_diagram" => Self::get_diagram(state, arguments).await.unwrap_or_else(|e| e),
+            "process.update_element" => Self::update_element(state, arguments)
+                .await
+                .unwrap_or_else(|e| e),
+            "process.delete_element" => Self::delete_element(state, arguments)
+                .await
+                .unwrap_or_else(|e| e),
+            "process.clone_element" => Self::clone_element(state, arguments)
+                .await
+                .unwrap_or_else(|e| e),
+            "process.get_diagram" => Self::get_diagram(state, arguments)
+                .await
+                .unwrap_or_else(|e| e),
             "process.validate" => Self::validate(state, arguments).await.unwrap_or_else(|e| e),
             "process.analyze" => Self::analyze(state, arguments).await.unwrap_or_else(|e| e),
             _ => json!({ "code": -32602, "message": format!("Unknown tool: {}", tool_name) }),

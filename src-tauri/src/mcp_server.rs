@@ -1,9 +1,9 @@
-use crate::handlers::AppState;
 use crate::handlers::idef0::Idef0Handlers;
 use crate::handlers::kb::KnowledgeHandlers;
 use crate::handlers::process::ProcessHandlers;
 use crate::handlers::settings::SettingsHandlers;
 use crate::handlers::templates::TemplatesHandlers;
+use crate::handlers::AppState;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tracing::{debug, info};
@@ -317,7 +317,10 @@ impl McpServer {
     }
 
     pub async fn handle_request(&self, request: Value) -> Value {
-        let jsonrpc = request.get("jsonrpc").and_then(|v| v.as_str()).unwrap_or("2.0");
+        let jsonrpc = request
+            .get("jsonrpc")
+            .and_then(|v| v.as_str())
+            .unwrap_or("2.0");
         let id = request.get("id").cloned();
 
         let method = match request.get("method").and_then(|v| v.as_str()) {
@@ -367,24 +370,26 @@ impl McpServer {
     }
 
     fn handle_tools_list(&self) -> Result<Value, Value> {
-        let tools: Vec<Value> = mcp_tools().iter().map(|t| {
-            json!({
-                "name": t.name,
-                "description": t.description,
-                "inputSchema": t.input_schema
+        let tools: Vec<Value> = mcp_tools()
+            .iter()
+            .map(|t| {
+                json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "inputSchema": t.input_schema
+                })
             })
-        }).collect();
+            .collect();
         Ok(json!({ "tools": tools }))
     }
 
     async fn handle_tools_call(&self, params: Value) -> Result<Value, Value> {
-        let tool_name = params.get("name")
+        let tool_name = params
+            .get("name")
             .and_then(|v| v.as_str())
             .ok_or_else(|| self.make_error(-32602, "Missing 'name' parameter"))?;
 
-        let arguments = params.get("arguments")
-            .cloned()
-            .unwrap_or(json!({}));
+        let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
 
         debug!("MCP tool call: {} with args: {:?}", tool_name, arguments);
 
@@ -396,8 +401,12 @@ impl McpServer {
             "process.import_xml" => ProcessHandlers::import_xml(&self.state, arguments).await,
             "process.add_element" => ProcessHandlers::add_element(&self.state, arguments).await,
             "process.connect" => ProcessHandlers::connect(&self.state, arguments).await,
-            "process.update_element" => ProcessHandlers::update_element(&self.state, arguments).await,
-            "process.delete_element" => ProcessHandlers::delete_element(&self.state, arguments).await,
+            "process.update_element" => {
+                ProcessHandlers::update_element(&self.state, arguments).await
+            }
+            "process.delete_element" => {
+                ProcessHandlers::delete_element(&self.state, arguments).await
+            }
             "process.clone_element" => ProcessHandlers::clone_element(&self.state, arguments).await,
             "process.get_diagram" => ProcessHandlers::get_diagram(&self.state, arguments).await,
             "process.validate" => ProcessHandlers::validate(&self.state, arguments).await,
@@ -416,6 +425,13 @@ impl McpServer {
     }
 
     fn handle_system_status(&self) -> Value {
+        // Порт берём из того же окружения, что и при запуске сервера (BPM_PORT),
+        // чтобы статус не врал при нестандартном порте.
+        let port = std::env::var("BPM_PORT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u16>().ok())
+            .filter(|p| *p > 0)
+            .unwrap_or(3100);
         json!({
             "name": SERVER_NAME,
             "version": SERVER_VERSION,
@@ -423,11 +439,17 @@ impl McpServer {
             "status": "running",
             "transport": "streamable-http",
             "host": "127.0.0.1",
-            "port": 3100
+            "port": port
         })
     }
 
-    fn error_response(&self, id: Option<Value>, code: i32, message: &str, data: Option<Value>) -> Value {
+    fn error_response(
+        &self,
+        id: Option<Value>,
+        code: i32,
+        message: &str,
+        data: Option<Value>,
+    ) -> Value {
         json!({
             "jsonrpc": "2.0",
             "id": id,

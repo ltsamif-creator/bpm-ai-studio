@@ -48,11 +48,24 @@ Business analysts working with AI technologies. The application is free, open so
 
 ## Quick start
 
-1. Download the installer from GitHub Releases.
-2. Install on Windows.
-3. On first launch, specify the directory with rules and skills for the agent.
-4. Connect your AI agent to the built-in MCP server.
-5. Create a project, draw or generate a diagram, run analysis, export BPMN 2.0 XML.
+1. Download the installer (`BPM_AI_Studio_Setup_0.1.0.exe`) and install it on Windows.
+2. Launch **BPM AI Studio** from the Start menu — the local server starts and opens the editor in your default browser at `http://127.0.0.1:3100/`.
+3. Create a process, draw a diagram or apply a template, run validation and CBOK analysis, and export BPMN 2.0 XML.
+4. Connect any MCP agent (Claude, Cursor, OpenCode, your own) to the built-in Streamable HTTP endpoint `http://127.0.0.1:3100/mcp` (change the port with the `BPM_PORT` environment variable).
+5. Browse the built-in BPM CBOK knowledge base from the **База знаний** panel or through the `knowledge_base.search` MCP tool.
+
+All project data is stored locally in `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db`. No cloud services are required.
+
+## Building from source
+
+```powershell
+npm install
+npm run build
+cargo build --release
+ISCC.exe installer\bpm_ai_studio.iss   # Inno Setup 7 → installer\output\BPM_AI_Studio_Setup_0.1.0.exe
+```
+
+For `cargo` builds on Windows you need MinGW-w64 (e.g. `BrechtSanders.WinLibs.POSIX.UCRT`) on `PATH` or Visual Studio Build Tools.
 
 ## License
 

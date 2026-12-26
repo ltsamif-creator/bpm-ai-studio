@@ -59,7 +59,7 @@
 | Слой | Решение | Обоснование |
 |------|---------|-------------|
 | Язык бэкенда | **Rust** | Производительность, безопасность памяти, компактный бинарник, зрелая экосистема MCP |
-| Desktop фреймворк | **Tauri v2** | WebView2 под Windows, маленький размер, нативный доступ к файловой системе |
+| Desktop фреймворк | **Tauri v2** (на перспективу; в v0.1.0 UI открывается в браузере) | WebView2 под Windows, маленький размер, нативный доступ к файловой системе |
 | Frontend | **TypeScript + React** (или Vanilla JS) | Внутри WebView, строгая типизация, быстрый рендер холста |
 | MCP-сервер | Встроенный на Rust (`modelcontextprotocol` crate или свой HTTP) | Streamable HTTP на localhost, опционально stdio |
 | BPMN парсер/генератор | Rust-библиотека для BPMN 2.0 XML (или собственная на `quick-xml` + `serde`) | Чтение/запись `.bpmn` без зависимости от Camunda runtime |
@@ -109,34 +109,41 @@
 
 ## 3. Архитектура системы
 
+Фактическая реализация v0.1.0 — автономный локальный сервер на Rust/axum, который отдаёт собранный React-интерфейс и MCP-сервер по одному HTTP-порту `127.0.0.1:3100`. Tauri в текущей сборке не подключён (ни как runtime, ни как зависимость в `Cargo.toml`); desktop-поставка — установщик Inno Setup, запускающий `bpm-ai-studio.exe` и открывающий UI в системном браузере.
+
 ```
-┌─────────────────────────────────────────────────────────┐
-│              BPM AI Studio (Tauri + Rust)               │
-│                                                         │
-│  ┌──────────────┐  ┌──────────────┐  ┌────────────┐   │
-│  │  Frontend    │  │  IPC Bridge  │  │  Rust Core │   │
-│  │ (React/TS)   │◄──┤  Tauri CMD   │──┼─► MCP Srv  │   │
-│  │  WebView2    │  │  (commands)  │  │  (BpmnEng) │   │
-│  └──────────────┘  └──────────────┘  └────────────┘   │
-│           ▲                      ▲        ▲             │
-│           │                      │        │             │
-│  ┌────────┴─────────┐   ┌────────┴────────┴────────┐   │
-│  │   Диаграмма      │   │  SQLite (проекты,        │   │
-│  │  Canvas (BPMN)   │   │   версии, репозиторий)   │   │
-│  └──────────────────┘   └──────────────────────────┘   │
-│                                                         │
-│  MCP HTTP Server (localhost:3100 по умолчанию)          │
-│  Streamable Transport • JSON-RPC 2.0 • Без auth по умолч.│
-└─────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│ BPM AI Studio (Rust + axum, bpm-ai-studio.exe)               │
+│                                                              │
+│  Frontend (React/TS → src-tauri/gen/dist → {app}\www)        │
+│     │  HTTP GET /            │ POST /mcp (JSON-RPC 2.0)      │
+│     ▼                        ▼                               │
+│  axum static server     MCP Streamable HTTP (127.0.0.1:3100) │
+│     │                        │                               │
+│     └──────────┬─────────────┘                               │
+│                ▼                                             │
+│  Rust Core: bpmn_engine/parser, handlers/*, db (SQLite)      │
+│  SQLite: %LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db       │
+│  Knowledge: {app}\knowledge\*.md (8 статей BPM CBOK)         │
+└──────────────────────────────────────────────────────────────┘
 ```
 
 ### Ответственность компонентов
 
-- **Frontend (WebView2):** отрисовка холста, перетаскивание элементов, панель свойств, мастер первого запуска, чат с агентом, просмотр отчётов анализа.
-- **Tauri IPC:** команды из frontend в Rust (сохранение, открытие файлов, экспорт, настройки, запуск анализа).
-- **Rust Core:** бизнес-логика, модель процесса, парсер BPMN, валидатор, анализатор, MCP-сервер.
-- **MCP HTTP Server:** indépendant от UI, запускается внутри приложения, доступен для любых MCP-клиентов (Claude, Cursor, OpenCode, свой агент).
-- **SQLite:** локальное хранение проектов, версий диаграмм, конфигураций, кэша анализа, процессного репозитория.
+- **Frontend (React/TS, `src/`):** визуальный редактор BPMN 2.0 (SVG-холст, панорамирование/масштаб, drag-and-drop, изменение размера, соединение потоков, инспектор свойств), панель базы знаний BPM CBOK, выезжающая панель результатов проверки/анализа, модальные окна создания/импорта/шаблонов.
+- **Статический сервер (axum):** отдаёт `index.html`, `/assets/*` и SPA-fallback; защищает от path traversal, кэширует ассеты, ограничивает размер тела запроса; `/health` возвращает версию и статус.
+- **MCP HTTP Server:** тот же axum-сервер, `POST /mcp`, JSON-RPC 2.0, Streamable HTTP; 22 инструмента (см. раздел 4), доступен любым MCP-клиентам (Claude, Cursor, OpenCode, свой агент).
+- **Rust Core:** бизнес-логика, модель процесса, собственный парсер/генератор BPMN 2.0 XML (`quick-xml`), валидатор, статический анализатор CBOK, шаблоны процессов, IDEF0.
+- **SQLite (`rusqlite`, bundled):** локальное хранение проектов, диаграмм, элементов, потоков, отчётов анализа, метрик.
+- **База знаний (`knowledge/*.md`):** 8 статей с YAML frontmatter; встроены в бандл фронтенда для панели «База знаний» и доступны агентам через `knowledge_base.search`.
+
+### 3.1. Расположение файлов и переменные окружения
+
+- **База данных:** по умолчанию `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db` (вне каталога установки, чтобы обновления не затирали данные). При первом запуске, если рядом с exe есть старая `bpm_ai_studio.db`, она копируется в каталог данных. Переопределение — `BPM_STUDIO_DB_PATH`.
+- **Статика:** `{app}\www` рядом с exe (в репозитории — `src-tauri/gen/dist`), переопределение — `BPM_STATIC_DIR`. Если `index.html` не найден, сервер сообщает об ошибке.
+- **База знаний:** `{app}\knowledge` рядом с exe (fallback: `knowledge` относительно cwd / родительского каталога), переопределение — `BPM_KNOWLEDGE_DIR`.
+- **Порт:** `BPM_PORT` (1–65535), по умолчанию `3100`. Если порт уже занят работающим экземпляром, второй процесс не падает, а открывает существующий URL и завершается.
+- **Браузер:** при успешном старте автоматически открывается `http://127.0.0.1:<port>/`; отключение — `BPM_NO_BROWSER=1` (используется в тестах/CI).
 
 ## 4. MCP-интерфейс (контракт для агентов)
 
@@ -487,30 +494,37 @@
 ### 4.7 База знаний и шаблоны (по скилам CBOK)
 
 #### `knowledge_base.search`
-Поиск по методологии иベスト-практикам BPM CBOK.
+Поиск по методологии и лучшим практикам BPM CBOK.
 
 Вход: `{ "query": "string", "limit?": number }`
-Выход: `{ "results": [{ "file": "string", "excerpt": "string", "score": number }] }`
+Выход: `{ "results": [{ "id": "string", "title": "string", "tags": ["string"], "audience": ["string"], "excerpt": "string", "score": number, "file": "string", "file_path": "string" }], "query": "string", "count": number }`
+
+Поле `file` — каноническое (путь к `.md`-статье), `file_path` дублирует его для обратной совместимости. Выдержка (`excerpt`) строится по символам UTF-8, а не по байтам, поэтому кириллица и другие многобайтовые алфавиты не приводят к панике.
 
 #### `templates.list`
-Список доступных шаблонов процессов (референсные модели: SCOR, APQC PCF, цепочка создания ценности Портера).
+Список доступных шаблонов процессов (референсные модели: SCOR, APQC PCF, цепочка создания ценности Портера, SIPOC, Order-to-Cash, Procure-to-Pay).
 
 Вход: `{}`
-Выход: `{ "templates": [{ "id": "string", "name": "string", "description": "string" }] }`
+Выход: `{ "templates": [{ "id": "string", "name": "string", "description": "string" }], "count": number }`
 
 #### `templates.apply`
-Применяет шаблон (только по запросу пользователя).
+Применяет шаблон (только по запросу пользователя): создаёт новую диаграмму в проекте, парсит BPMN XML шаблона и наполняет таблицы `elements`/`flows`.
 
 Вход: `{ "templateId": "string", "projectId": "string" }`
-Выход: `{ "diagramId": "string" }`
+Выход: `{ "diagramId": "string", "templateId": "string", "name": "string", "description": "string", "elementCount": number, "flowCount": number, "message": "string" }`
 
 ### 4.8 Системные инструменты
 
 #### `system.status`
-Версия приложения, статус MCP-сервера, список открытых диаграмм.
+Версия приложения, статус MCP-сервера, фактический порт (из `BPM_PORT`, по умолчанию 3100).
 
 #### `system.settings.get` / `system.settings.set`
 Чтение/запись конфигурации (путь к скилам, директория методологии, предпочитаемая LLM, порт MCP).
+
+#### Уточнения по BPMN XML
+- `process.create` с `bpmn_xml` парсит XML и наполняет `elements`/`flows` (ID переназначаются на UUID).
+- `process.import_xml` парсит BPMN 2.0 XML (включая namespace-префиксы и BPMN DI), переназначает ID и сохраняет геометрию; при ошибке парсинга возвращает JSON-RPC `error` без паники.
+- `process.export_xml` при наличии элементов в БД генерирует BPMN 2.0 XML (`definitions`, `process`, `sequenceFlow`, `bpmndi:BPMNDiagram`/`BPMNShape`/`BPMNEdge`/`dc:Bounds`) и синхронизирует `diagrams.bpmn_xml`.
 
 ## 5. Модели данных (SQLite)
 
@@ -602,40 +616,57 @@ CREATE TABLE process_metrics (
 
 ## 6. Структура репозитория
 
+Фактическая структура на v0.1.0 (плановые каталоги `analyzer/`, `metrics/`, `config/`, `commands.rs`, `src/pages` пока не выделены — их логика находится в `handlers/` и `src/components/`):
+
 ```
 BPM AI Studio/
-├── src-tauri/              # Rust бэкенд (Tauri)
-│   ├── main.rs             # Точка входа, запуск MCP-сервера
-│   ├── commands.rs         # Tauri команды (IPC с frontend)
-│   ├── mcp_server.rs       # MCP HTTP сервер, регистрация инструментов
-│   ├── handlers/           # Обработчики MCP-инструментов
-│   │   ├── process.rs      # create, add_element, connect, validate, analyze, export, import
-│   │   ├── idef0.rs        # build_a0, refine, link_to_bpmn
-│   │   ├── kb.rs           # поиск по базе знаний CBOK
-│   │   └── templates.rs    # шаблоны (референсные модели)
-│   ├── bpmn_engine/        # Парсер/генератор BPMN 2.0 XML, модель данных, валидатор
-│   ├── analyzer/           # Статический анализатор процессов (глава 5 CBOK)
-│   ├── metrics/            # Измерение эффективности (глава 7 CBOK: 4 оси, KPI, BSC)
-│   ├── db/                 # SQLite схема, миграции, запросы (процессный репозиторий)
-│   └── config/             # Настройки приложения, директории скилов
-├── src/                    # Frontend (TypeScript + React)
-│   ├── components/         # Canvas, узлы, соединения, панель свойств
-│   ├── stores/             # Состояние приложения (Zustand/Redux)
-│   ├── mcp_client/         # Клиент для подключения к локальному MCP-серверу
-│   └── pages/              # Главная, настройки, мастер первого запуска, отчёты анализа
-├── skills/                 # Шаблон скилов и методологии (копируется в проект пользователя)
-│   ├── methodology.md      # Обязательный файл методологии (на основе CBOK)
-│   ├── cbok_principles.md  # 18 принципов проектирования (глава 6)
-│   ├── cbok_analysis.md    # Методика анализа процессов (глава 5)
-│   ├── cbok_metrics.md     # Измерение эффективности (глава 7)
-│   └── bpmn_best_practices.md
-├── examples/               # Примеры BPMN-процессов и IDEF0
-├── tests/                  # Интеграционные и unit-тесты
-├── installer/              # Inno Setup / NSIS скрипты
-├── Cargo.toml
-├── package.json
-├── tauri.conf.json
-└── AGENTS.md
+├── src-tauri/                    # Rust бэкенд
+│   ├── Cargo.toml
+│   ├── src/
+│   │   ├── main.rs               # Точка входа: axum, статика, порт, БД, браузер
+│   │   ├── lib.rs                # Экспорт модулей для тестов
+│   │   ├── mcp_server.rs         # MCP: tools/list, tools/call, JSON-RPC 2.0
+│   │   ├── db/mod.rs             # SQLite схема, миграции (6 таблиц)
+│   │   ├── bpmn_engine/
+│   │   │   ├── mod.rs            # Валидатор, анализ, модель
+│   │   │   ├── model.rs          # Модель BPMN-элементов/потоков
+│   │   │   └── parser.rs         # Парсер и генератор BPMN 2.0 XML (quick-xml)
+│   │   └── handlers/
+│   │       ├── mod.rs            # AppState, ProcessHandlers::dispatch
+│   │       ├── process.rs        # create, open, save, экспорт/импорт XML, элементы, validate, analyze
+│   │       ├── idef0.rs          # build_a0, refine, link_to_bpmn
+│   │       ├── kb.rs             # загрузка knowledge/*.md, скоринг, безопасные выдержки
+│   │       ├── templates.rs      # 6 шаблонов процессов, парсинг и наполнение диаграммы
+│   │       └── settings.rs       # system.settings.get/set
+│   ├── tests/mcp_tests.rs        # 11 интеграционных тестов
+│   ├── gen/dist/                 # Сборка фронтенда (Vite outDir)
+│   └── tauri.conf.json           # Конфигурация Tauri (на перспективу)
+├── src/                          # Frontend (React + TypeScript + Vite)
+│   ├── main.tsx, App.tsx         # Точка входа и композиция приложения
+│   ├── index.css                 # Дизайн-система (светлая тема, системные шрифты)
+│   ├── bpmn.ts, types.ts         # Справочник элементов BPMN, типы
+│   ├── components/
+│   │   ├── Canvas.tsx            # SVG-холст: pan/zoom, drag, resize, connect, фигуры
+│   │   ├── Toolbar.tsx           # Палитра элементов (drag-and-drop и клик)
+│   │   ├── PropertiesPanel.tsx   # Инспектор элемента/потока/обзора диаграммы
+│   │   ├── ResultsDrawer.tsx     # Вкладки «Проверка» и «Анализ CBOK»
+│   │   ├── KnowledgePanel.tsx    # База знаний BPM CBOK (Markdown-статьи)
+│   │   ├── Modals.tsx            # Создание, импорт, шаблоны, соединение
+│   │   ├── Markdown.tsx          # Локальный рендер Markdown статей
+│   │   ├── StatusBar.tsx         # Статус сервера, счётчики, endpoint
+│   │   └── icons.tsx             # SVG-иконки
+│   ├── stores/diagram.ts         # Zustand-хранилище диаграммы
+│   └── mcp_client/index.ts       # JSON-RPC клиент к /mcp, MCP_DISPLAY_ENDPOINT
+├── knowledge/                    # 8 статей BPM CBOK (*.md с YAML frontmatter)
+├── skills/                       # Заготовка для скилов (пока .gitkeep)
+├── examples/                     # Заготовка для примеров (пока .gitkeep)
+├── installer/
+│   ├── bpm_ai_studio.iss         # Inno Setup 7 (PrivilegesRequired=admin)
+│   └── output/BPM_AI_Studio_Setup_0.1.0.exe
+├── bpm_ai_studio.db              # Пустая стартовая БД (копируется установщиком)
+├── AGENTS.md, PROJECT_PLAN.md, README.md
+├── package.json, vite.config.ts, tsconfig.json
+└── Cargo.toml
 ```
 
 ## 7. Жёсткие требования к проверке выполнения спринта (чек-лист приёмки)
@@ -694,88 +725,50 @@ BPM AI Studio/
 
 ## 8. Текущий статус проекта (честный доклад)
 
-### Стадия: M1 — Ядро и MCP-сервер (завершён) + M2 — Фронтенд (в процессе)
+### Стадия: M1 (ядро и MCP) — завершён; M2 (визуальный редактор BPMN) — рабочий MVP; M3–M6 — частично
 
-Пройдено:
-- `README.md` — описание проекта для пользователей (есть).
-- `AGENTS.md` — технический манифест для разработчиков (есть, обновлён).
-- `PROJECT_PLAN.md` — дорожная карта и этапы разработки (есть).
-- Определение требований (завершено conceptually).
-- Утверждение стека технологий: Rust + Tauri v2 + SQLite + quick-xml (утверждено в документации).
-- `cargo check` — код компилируется без ошибок типов/синтаксиса.
-- SQLite схема и миграции (6 таблиц: projects, diagrams, elements, flows, analysis_reports, process_metrics).
-- MCP-сервер на axum, Streamable HTTP, порт 3100, JSON-RPC 2.0.
-- Релизная сборка проходит (`cargo build --release`, bpm-ai-studio.exe 10.5 МБ)
-- Все 9 интеграционных тестов проходят (`cargo test --test mcp_tests`).
-- Бэкенд обслуживает статические файлы фронтенда и автоматически открывает браузер при запуске (http://127.0.0.1:3100/)
-- Frontend файлы подключаются через статический сервер (index.html, JS, CSS, assets)
+Что реально проверено и работает (v0.1.0, декабрь 2026):
 
-MCP-инструменты, реализованные в коде (22 из ~22 запланированных):
-- ✅ `process.create` — создание процесса + сохранение проекта и диаграммы в SQLite
-- ✅ `process.open` — открытие диаграммы по diagramId или filePath
-- ✅ `process.save` — сохранение пути к файлу в проекте
-- ✅ `process.export_xml` — экспорт BPMN 2.0 XML (из БД или генерация)
-- ✅ `process.import_xml` — импорт BPMN 2.0 XML с валидацией
-- ✅ `process.add_element` — добавление элемента в БД
-- ✅ `process.connect` — создание sequenceFlow между элементами
-- ✅ `process.update_element` — частичное обновление свойств элемента
-- ✅ `process.delete_element` — удаление элемента и связанных потоков
-- ✅ `process.clone_element` — клонирование элемента
-- ✅ `process.get_diagram` — получение полной модели диаграммы (элементы, потоки, пулы, дорожки)
-- ✅ `process.validate` — статическая валидация (start/end, шлюзы, изолированные элементы, циклы без выхода)
-- ✅ `process.analyze` — статический анализ по CBOK (узкие места, вопросы, предложения, отчёт в БД)
-- ✅ `knowledge_base.search` — поиск по статьям базы знаний BPM CBOK из папки `knowledge/` (релевантность, отрывки, теги)
-- ✅ `idef0.build_a0` — создание контекстной диаграммы IDEF0 A0 (ICOM: входы, выходы, управление, механизмы)
-- ✅ `idef0.refine` — декомпозиция функции IDEF0 на дочернюю диаграмму (A0 → A1 → A2 → …)
-- ✅ `idef0.link_to_bpmn` — связь функции IDEF0 с BPMN-процессом
-- ✅ `templates.list` — список доступных шаблонов процессов (SCOR, APQC PCF, цепочка ценности Портера, SIPOC, O2C, P2P)
-- ✅ `templates.apply` — применение шаблона процесса к проекту (создаёт диаграмму на основе шаблона)
-- ✅ `system.settings.get` — чтение настроек приложения
-- ✅ `system.settings.set` — запись настройки приложения
-- ✅ `system.status` — статус сервера
+- **Бэкенд:** `cargo build --release` проходит; бинарник `bpm-ai-studio.exe` (~9,2 МБ) объединяет axum-сервер статики и MCP Streamable HTTP на `127.0.0.1:3100` (порт через `BPM_PORT`). Неиспользуемые зависимости `tauri`, `tower-http`, `thiserror` удалены из `src-tauri/Cargo.toml`; Tauri-оболочка остаётся на перспективу.
+- **MCP-инструменты:** все 22 зарегистрированы в `mcp_server.rs` / `ProcessHandlers::dispatch` и проверены через HTTP `POST /mcp`: `process.*` (13), `idef0.*` (3), `knowledge_base.search`, `templates.*` (2), `system.settings.get/set`, `system.status`. `system.status` возвращает фактический порт из `BPM_PORT`. Некорректные аргументы и неизвестные инструменты/методы возвращают JSON-RPC `error`.
+- **BPMN 2.0 XML:** собственный парсер/генератор на `quick-xml` (`bpmn_engine/parser.rs`): namespace-префиксы и default namespace, BPMN DI (координаты/размеры), условия потоков, дорожки. DTD/DOCTYPE отклоняются (защита от XXE и entity expansion). `process.create` с `bpmn_xml`, `process.import_xml` и `templates.apply` наполняют `elements`/`flows`; `process.export_xml` генерирует валидный XML с DI. Некорректный XML возвращает JSON-RPC `error` без паники.
+- **Шаблоны процессов:** `templates.apply` создаёт диаграмму в проекте, парсит XML шаблона и заполняет элементы/потоки (проверено: Order-to-Cash — 6 элементов, 5 потоков; round-trip export → import → validate → analyze).
+- **База знаний:** 8 статей `knowledge/*.md` с YAML frontmatter; `knowledge_base.search` ищет по ним, возвращает `file` (и дублирующее `file_path`). `extract_frontmatter` поддерживает LF/CRLF, BOM, пустой frontmatter и обрезанные файлы; `excerpt` строится по символам UTF-8 (исправлена паника на кириллице, покрыта unit- и интеграционным тестами).
+- **Фронтенд (React + TypeScript + Vite, `src/`):** светлая дизайн-система без внешних шрифтов/CDN; SVG-холст с панорамированием, зумом, fit-to-content, перетаскиванием, изменением размера за 8 ручек, drag-and-drop из палитры, добавлением по клику в свободное место, соединением потоков с условием; инспектор элемента/потока/обзора; выезжающая панель «Проверка»/«Анализ CBOK»; панель «База знаний» с Markdown; модальные окна создания/импорта/шаблонов; тосты; горячие клавиши; автосохранение в SQLite; восстановление последней диаграммы; стартовая цепочка «Начало → Задача → Конец».
+- **Статика и запуск:** сервер отдаёт `www` (Vite `outDir = src-tauri/gen/dist`), `/favicon.ico` → 204, защита от path traversal (400), `Cache-Control` для ассетов, лимит тела 16 МБ, `/health`. Второй экземпляр на занятом порту открывает уже работающий сервер и выходит. БД по умолчанию — `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db`; при первом запуске автоматически создаётся и мигрируется (старая БД рядом с exe переносится). Переменные окружения: `BPM_PORT`, `BPM_STUDIO_DB_PATH`, `BPM_KNOWLEDGE_DIR`, `BPM_STATIC_DIR`, `BPM_NO_BROWSER`.
+- **Качество кода:** `cargo fmt` применён; `cargo clippy --all-targets` — 0 предупреждений; `cargo test` — 19 тестов (8 unit: 4 парсера + 4 базы знаний; 11 интеграционных в `src-tauri/tests/mcp_tests.rs`) проходят; `npx tsc --noEmit` и `npm run build` проходят без ошибок.
+- **Проверка UI:** портативная раскладка (exe + www + knowledge + data) на порту 3210 проверена headless Edge через CDP: приветствие, создание процесса, добавление элементов, drag, resize, соединение с условием, валидация, анализ, база знаний, шаблоны, перезагрузка с восстановлением — без ошибок консоли.
+- **Установщик:** `installer/bpm_ai_studio.iss` (Inno Setup 7, `PrivilegesRequired=admin`), результат — `installer/output/BPM_AI_Studio_Setup_0.1.0.exe`.
+- **Документация:** `README.md` (английский), `AGENTS.md` (этот файл), `PROJECT_PLAN.md` (русский).
 
-База знаний (папка `knowledge/`):
-- 8 статей по BPM CBOK с YAML frontmatter (id, title, tags, audience, related, updated)
-- Статьи доступны через `knowledge_base.search` для агентов и через панель "База знаний" в.frontend для человека
-
-Фронтенд (React + TypeScript + Vite + Tauri):
-- ✅ `src/App.tsx` — главная панель: создание процесса, валидация, анализ CBOK, экспорт XML, переключатель вида Canvas / База знаний
-- ✅ `src/components/Canvas.tsx` — SVG-холст с рендером элементов, клик, drag-and-drop
-- ✅ `src/components/Toolbar.tsx` — панель элементов (события, задачи, шлюзы, контейнеры)
-- ✅ `src/components/PropertiesPanel.tsx` — свойства элемента, удаление
-- ✅ `src/components/KnowledgePanel.tsx` — панель знаний: поиск по статьям CBOK, просмотр отрывков, детальный просмотр статьи
-- ✅ `src/components/StatusBar.tsx` — статус MCP-сервера, счётчики
-- ✅ `src/mcp_client/index.ts` — клиент для JSON-RPC 2.0 вызовов к localhost:3100/mcp
-- ✅ `src/stores/diagram.ts` — Zustand-хранилище диаграммы
-- ✅ `src/vite-env.d.ts` — типы ImportMetaEnv
-- ✅ `npm run build` — сборка проходит (170 KB бандл)
-- ✅ `npx tsc --noEmit` — TypeScript строгий режим без ошибок
-
-**Не начато:**
-- Репозиторий на GitHub — создан (`https://github.com/ltsamif-creator/bpm-ai-studio`), ветка `main` синхронизирована.
-- Установщик скрипт создан (`installer/bpm_ai_studio.iss`), собран (`installer/installer/output/BPM_AI_Studio_Setup_0.1.0.exe`, 4.7 МБ).
-- Тесты: 9 интеграционных тестов проходят; unit-тесты нужны.
-- Шаблон акта приёмки спринта создан (`tests/acceptance/SPRINT_TEMPLATE.md`).
-- Папки `skills/`, `examples/` созданы, но пусты.
-- База данных `bpm_ai_studio.db` создана миграциями, таблицы пусты (0 строк).
+**Известные ограничения (честно):**
+- Tauri runtime не подключён: UI открывается в системном браузере по локальному адресу; `src-tauri/tauri.conf.json` оставлен на перспективу.
+- Редактирование и удаление уже созданных потоков в UI не реализовано: в MCP-контракте нет `process.update_flow`/`process.delete_flow` (добавление таких инструментов требует согласования с заказчиком). Поток можно создать с условием и просмотреть в инспекторе.
+- IDEF0-инструменты (`idef0.*`) реализованы на бэкенде, но визуального редактора IDEF0 во фронтенде пока нет.
+- Панель «База знаний» использует статьи, встроенные в бандл при сборке Vite; бэкенд читает `knowledge/*.md` из каталога установки для `knowledge_base.search`.
+- Папки `skills/` и `examples/` созданы, но содержат только `.gitkeep`.
+- Полноценная установка поверх `C:\Program Files (x86)\BPM AI Studio` требует прав администратора (UAC); автоматическая проверка выполнена на портативной копии релизной сборки.
 
 ### Оценка готовности к MVP
 
 | Критерий MVP | Статус |
 |--------------|--------|
-| Установка через .msi/.exe | ⚠️ Скрипт Inno Setup готов, не собран |
-| Создать BPMN-процесс через агента | ⚠️ Через MCP `process.create` + UI фронтенда |
-| Статическая валидация + уточняющие вопросы | ✅ `process.validate` и `process.analyze` реализованы |
-| Экспорт в BPMN 2.0 XML | ✅ `process.export_xml` реализован (из БД + UI кнопка) |
-| Подключение любого MCP-агента | ✅ 22 инструмента на 127.0.0.1:3100 |
+| Установка через .exe | ✅ `installer/output/BPM_AI_Studio_Setup_0.1.0.exe` собран (Inno Setup); ⚠️ установка на чистую машину требует UAC |
+| Создать BPMN-процесс через агента | ✅ 22 MCP-инструмента, проверено по HTTP |
+| Визуальный редактор BPMN | ✅ Холст, палитра, drag/resize, потоки, инспектор, автосохранение |
+| Статическая валидация + уточняющие вопросы | ✅ `process.validate` и `process.analyze`, отчёт в `analysis_reports` |
+| Экспорт/импорт BPMN 2.0 XML | ✅ С DI, кириллицей, conditionExpression, round-trip |
+| Подключение любого MCP-агента | ✅ `http://127.0.0.1:3100/mcp` (порт настраивается через `BPM_PORT`) |
+| База знаний BPM CBOK | ✅ 8 статей: панель в UI + `knowledge_base.search` |
+| Шаблоны процессов | ✅ 6 шаблонов, `templates.apply` создаёт готовую диаграмму |
 
 ### Требования к окружению для сборки
 
-Для сборки под Windows требуется MinGW-w64 (установлен через winget: `BrechtSanders.WinLibs.POSIX.UCRT`). PATH нужно обновить после установки. Альтернатива: Visual Studio Build Tools с Windows SDK.
+Для сборки под Windows требуется MinGW-w64 (установлен через winget: `BrechtSanders.WinLibs.POSIX.UCRT`). Добавьте `...\WinLibs\...\mingw64\bin` в `PATH` перед `cargo build`/`cargo test`. Inno Setup 7 — `ISCC.exe` (установлен в `%LOCALAPPDATA%\Programs\Inno Setup 7`). Для фронтенда — Node.js и `npm install`.
 
 ### Вывод
 
-Проект находится на **стадии M1 (завершён) + M2 (фронтенд в процессе)**. Все 22 MCP-инструмента реализованы (включая idef0.*, templates.*, system.settings.*, knowledge_base.search). Фронтенд создан с панелью знаний BPM CBOK и подключён к MCP-серверу. Осталось: установщик, unit-тесты, доработка визуального редактора для полноценной проверки. Ожидаемая продолжительность до MVP: 約 6–10 недель.
+Проект находится на **стадии рабочего MVP**: ядро, MCP-сервер (22 инструмента), визуальный редактор BPMN 2.0, проверка/анализ CBOK, база знаний, шаблоны и BPMN 2.0 XML round-trip работают и покрыты тестами. До полноценного продукта осталось: согласовать и добавить инструменты редактирования потоков (при необходимости), визуализация IDEF0, расширение тестов UI/установки и решение по Tauri-оболочке.
 
 ---
 
@@ -787,7 +780,7 @@ MCP-инструменты, реализованные в коде (22 из ~22 
 4. **Локальность:** данные по умолчанию не покидают компьютер. Если используется облачная LLM — показывать предупреждение пользователю.
 5. **Тестирование:** unit-тесты на парсер BPMN, валидатор и анализатор. Интеграционные тесты на MCP-сервер (запуск локального сервера, вызов инструментов через HTTP).
 6. **Стиль кода:** `cargo clippy`, `cargo fmt`, `rustfmt`. Frontend: TypeScript `strict: true`, ESLint.
-7. **Сборка:** `cargo build --release` для бэкенда; `tauri build` для инсталятора.
+7. **Сборка:** `cargo build --release` для бэкенда; `npm run build` для фронтенда; `ISCC.exe installer\bpm_ai_studio.iss` для инсталлятора Windows.
 8. **Версионирование:** семантическое версионирование (SemVer) для приложения и MCP-контракта.
 9. **Сверка с CBOK:** любое изменение в инструментах или моделях должно соответствовать разделам конспекта BPM CBOK (главы 2–11, приложения A–D).
 10. **Терминология:** любой перевод интерфейса, документации, промптов или скилов должен использовать общепризнанные термины BPMN 2.0 / BPM CBOK / ABPMP. Запрещён неквалифицированный перевод ("суржик", машинный перевод без редактуры). Для каждого языка ведётся глоссарий терминов.
@@ -797,19 +790,25 @@ MCP-инструменты, реализованные в коде (22 из ~22 
 ```bash
 # Клонирование репозитория
 git clone <repo>
-cd "BPM AI Studio"
-
-# Установка зависимостей Rust
-cargo build
+cd bpm_ai_studio
 
 # Установка зависимостей frontend
 npm install
 
-# Режим разработки (Tauri dev)
-cargo tauri dev
+# Сборка фронтенда (outDir: src-tauri/gen/dist)
+npm run build
 
-# Сборка релиза (инсталятор Windows)
-cargo tauri build
+# Сборка и тесты бэкенда (PATH должен содержать mingw64\bin)
+cargo build --release
+cargo test
+
+# Сборка установщика Windows (Inno Setup 7)
+"C:\Users\<user>\AppData\Local\Programs\Inno Setup 7\ISCC.exe" installer\bpm_ai_studio.iss
+# → installer\output\BPM_AI_Studio_Setup_0.1.0.exe
+
+# Локальный запуск без установки
+$env:BPM_NO_BROWSER = "1"; $env:BPM_PORT = "3100"
+.\target\release\bpm-ai-studio.exe
 ```
 
 ## 11. Критерии готовности MVP

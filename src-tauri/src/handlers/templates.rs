@@ -1,10 +1,11 @@
+use crate::bpmn_engine::parser::parse_bpmn_xml;
+use crate::handlers::process::ProcessHandlers;
 use crate::handlers::AppState;
-use serde_json::{json, Value};
-use uuid::Uuid;
 use chrono::Utc;
 use rusqlite::params;
-use std::path::Path;
-use tracing::{debug, info};
+use serde_json::{json, Value};
+use tracing::info;
+use uuid::Uuid;
 
 pub struct TemplatesHandlers;
 
@@ -54,18 +55,26 @@ impl TemplatesHandlers {
 
     /// Применить шаблон к проекту
     pub async fn apply(state: &AppState, args: Value) -> Result<Value, Value> {
-        let template_id = args.get("templateId")
+        let template_id = args
+            .get("templateId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'templateId'" }))?;
 
-        let project_id = args.get("projectId")
+        let project_id = args
+            .get("projectId")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'projectId'" }))?;
 
         let diagram_id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
-        let (template_name, template_description, template_xml) = Self::get_template_data(template_id);
+        let (template_name, template_description, template_xml) =
+            Self::get_template_data(template_id);
+
+        // Разбираем XML шаблона заранее, чтобы наполнить диаграмму элементами и потоками
+        let parsed = parse_bpmn_xml(&template_xml).map_err(|e| {
+            json!({ "code": -32603, "message": format!("Failed to parse template '{}': {}", template_id, e) })
+        })?;
 
         let conn = state.db.lock().expect("database pool poisoned");
 
@@ -85,11 +94,20 @@ impl TemplatesHandlers {
         )
         .map_err(|e| json!({ "code": -32603, "message": format!("Failed to insert template diagram: {}", e) }))?;
 
-        info!("templates.apply: templateId={} projectId={} diagramId={}", template_id, project_id, diagram_id);
+        let (element_count, flow_count) =
+            ProcessHandlers::insert_parsed(&conn, &diagram_id, &parsed)?;
+
+        info!(
+            "templates.apply: templateId={} projectId={} diagramId={} elements={} flows={}",
+            template_id, project_id, diagram_id, element_count, flow_count
+        );
 
         Ok(json!({
             "diagramId": diagram_id,
             "templateId": template_id,
+            "name": template_name,
+            "elementCount": element_count,
+            "flowCount": flow_count,
             "message": format!("Шаблон '{}' применён к проекту", template_name),
             "description": template_description
         }))
@@ -109,7 +127,8 @@ impl TemplatesHandlers {
             ),
             "porter_value_chain" => (
                 "Цепочка создания ценности Портера".to_string(),
-                "Модель цепочки создания ценности: первичные и вспомогательные действия".to_string(),
+                "Модель цепочки создания ценности: первичные и вспомогательные действия"
+                    .to_string(),
                 Self::porter_xml(),
             ),
             "si_poc" => (
@@ -184,7 +203,8 @@ impl TemplatesHandlers {
       </bpmndi:BPMNShape>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
-</definitions>"#.to_string()
+</definitions>"#
+            .to_string()
     }
 
     fn apqc_xml() -> String {
@@ -251,7 +271,8 @@ impl TemplatesHandlers {
       </bpmndi:BPMNShape>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
-</definitions>"#.to_string()
+</definitions>"#
+            .to_string()
     }
 
     fn porter_xml() -> String {
@@ -307,7 +328,8 @@ impl TemplatesHandlers {
       </bpmndi:BPMNShape>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
-</definitions>"#.to_string()
+</definitions>"#
+            .to_string()
     }
 
     fn si_poc_xml() -> String {
@@ -401,7 +423,8 @@ impl TemplatesHandlers {
       </bpmndi:BPMNShape>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
-</definitions>"#.to_string()
+</definitions>"#
+            .to_string()
     }
 
     fn p2p_xml() -> String {
@@ -453,7 +476,8 @@ impl TemplatesHandlers {
       </bpmndi:BPMNShape>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
-</definitions>"#.to_string()
+</definitions>"#
+            .to_string()
     }
 
     fn default_xml() -> String {
@@ -476,6 +500,7 @@ impl TemplatesHandlers {
       </bpmndi:BPMNShape>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
-</definitions>"#.to_string()
+</definitions>"#
+            .to_string()
     }
 }

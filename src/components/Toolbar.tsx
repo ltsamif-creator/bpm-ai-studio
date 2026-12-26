@@ -1,108 +1,93 @@
-import { useState } from 'react';
+import type { DragEvent as ReactDragEvent } from 'react';
+import {
+  CATEGORY_LABELS,
+  CATEGORY_ORDER,
+  ELEMENT_DND_MIME,
+  ELEMENT_TYPES,
+  type ElementCategory,
+  type ElementMeta,
+} from '../bpmn';
+import { PaletteIcon } from './icons';
 
 interface ToolbarProps {
-  onAddElement: (type: string, label: string, x: number, y: number) => void;
+  disabled?: boolean;
+  onAddElement: (type: string) => void;
 }
 
-export default function Toolbar({ onAddElement }: ToolbarProps) {
-  const [position, setPosition] = useState({ x: 100, y: 100 });
+export default function Toolbar({ disabled = false, onAddElement }: ToolbarProps) {
+  const groups = CATEGORY_ORDER.map((category) => ({
+    category,
+    items: ELEMENT_TYPES.filter((meta) => meta.category === category),
+  })).filter((group) => group.items.length > 0);
 
-  const handleAdd = (type: string, label: string) => {
-    onAddElement(type, label, position.x, position.y);
-    setPosition((prev) => ({ x: prev.x + 120, y: prev.y }));
+  return (
+    <div className="palette">
+      <div className="panel-heading">
+        <span className="panel-heading-title">Палитра</span>
+        <span className="panel-heading-hint">BPMN 2.0</span>
+      </div>
+
+      <div className="palette-scroll">
+        {groups.map((group) => (
+          <PaletteGroup
+            key={group.category}
+            category={group.category}
+            items={group.items}
+            disabled={disabled}
+            onAddElement={onAddElement}
+          />
+        ))}
+      </div>
+
+      <div className="palette-footer">
+        {disabled
+          ? 'Создайте или импортируйте процесс, чтобы добавлять элементы'
+          : 'Нажмите на элемент или перетащите его на холст'}
+      </div>
+    </div>
+  );
+}
+
+interface PaletteGroupProps {
+  category: ElementCategory;
+  items: ElementMeta[];
+  disabled: boolean;
+  onAddElement: (type: string) => void;
+}
+
+function PaletteGroup({ category, items, disabled, onAddElement }: PaletteGroupProps) {
+  const handleDragStart = (event: ReactDragEvent<HTMLButtonElement>, type: string) => {
+    if (disabled) {
+      event.preventDefault();
+      return;
+    }
+    event.dataTransfer.setData(ELEMENT_DND_MIME, type);
+    event.dataTransfer.setData('text/plain', type);
+    event.dataTransfer.effectAllowed = 'copy';
   };
 
   return (
-    <div className="toolbar">
-      <div className="toolbar-group">
-        <h3>События</h3>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('startEvent', 'Начало')}
-          title="Событие начала (Start Event)"
-        >
-          ⭮
-        </button>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('endEvent', 'Конец')}
-          title="Событие конца (End Event)"
-        >
-          ⭯
-        </button>
+    <section className="palette-group" aria-label={CATEGORY_LABELS[category]}>
+      <h3 className="palette-group-title">{CATEGORY_LABELS[category]}</h3>
+      <div className={`palette-grid ${category === 'containers' ? 'palette-grid-wide' : ''}`}>
+        {items.map((meta) => (
+          <button
+            key={meta.type}
+            type="button"
+            className="palette-item"
+            disabled={disabled}
+            draggable={!disabled}
+            onDragStart={(event) => handleDragStart(event, meta.type)}
+            onClick={() => onAddElement(meta.type)}
+            title={`${meta.label} — ${meta.description}`}
+          >
+            <span className="palette-item-icon">
+              <PaletteIcon type={meta.type} size={30} />
+            </span>
+            <span className="palette-item-label">{meta.tileLabel}</span>
+          </button>
+        ))}
       </div>
-
-      <div className="toolbar-group">
-        <h3>Задачи</h3>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('task', 'Задача')}
-          title="Задача (Task)"
-        >
-          Задача
-        </button>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('serviceTask', 'Сервисная')}
-          title="Сервисная задача (Service Task)"
-        >
-          Сервис
-        </button>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('userTask', 'Пользовательская')}
-          title="Пользовательская задача (User Task)"
-        >
-          Пользователь
-        </button>
-      </div>
-
-      <div className="toolbar-group">
-        <h3>Шлюзы</h3>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('exclusiveGateway', 'XOR')}
-          title="Исключающий шлюз (Exclusive Gateway)"
-        >
-          ◇
-        </button>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('parallelGateway', 'PARALLEL')}
-          title="Параллельный шлюз (Parallel Gateway)"
-        >
-          ✚
-        </button>
-      </div>
-
-      <div className="toolbar-group">
-        <h3>Контейнеры</h3>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('subprocess', 'Подпроцесс')}
-          title="Подпроцесс (SubProcess)"
-        >
-          ⊞
-        </button>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('pool', 'Бассейн')}
-          title="Бассейн (Pool)"
-        >
-          Pool
-        </button>
-        <button
-          className="toolbar-btn"
-          onClick={() => handleAdd('lane', 'Дорожка')}
-          title="Дорожка (Lane)"
-        >
-          Lane
-        </button>
-      </div>
-
-      <div className="toolbar-hint">
-        Позиция: X {position.x}, Y {position.y}
-      </div>
-    </div>
+    </section>
   );
 }

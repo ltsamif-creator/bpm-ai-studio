@@ -1,4 +1,4 @@
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Базовый элемент диаграммы
@@ -111,17 +111,12 @@ pub struct Project {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub enum LifecycleStage {
+    #[default]
     StrategyAlignment,
     Design,
     Planning,
     Implementation,
     Evaluation,
-}
-
-impl Default for LifecycleStage {
-    fn default() -> Self {
-        Self::StrategyAlignment
-    }
 }

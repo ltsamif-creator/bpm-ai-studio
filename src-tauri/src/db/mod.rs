@@ -1,6 +1,6 @@
+use rusqlite::Connection;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use rusqlite::Connection;
 use tracing::info;
 
 pub type DatabasePool = Arc<Mutex<Connection>>;
@@ -12,9 +12,7 @@ pub async fn init_pool(db_path: &str) -> Result<DatabasePool, rusqlite::Error> {
     }
 
     let conn = Connection::open(path)?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;",
-    )?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
 
     info!("Database opened at: {}", db_path);
     Ok(Arc::new(Mutex::new(conn)))

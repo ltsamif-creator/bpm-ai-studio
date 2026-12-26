@@ -1,182 +1,1588 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
+import {
+  ELEMENT_DND_MIME,
+  elementLayer,
+  getElementMeta,
+  isContainerType,
+  isEventType,
+  isGatewayType,
+  wrapText,
+} from '../bpmn';
+import type { DiagramElement, DiagramFlow } from '../stores/diagram';
+import {
+  ConnectIcon,
+  CursorIcon,
+  FitIcon,
+  HandIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
+} from './icons';
 
-interface CanvasProps {
-  elements: Array<{
-    id: string;
-    elementType: string;
-    name: string;
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    properties?: Record<string, unknown>;
-  }>;
-  flows: Array<{
-    id: string;
-    sourceId: string;
-    targetId: string;
-    flowType: string;
-  }>;
-  diagramId: string;
-  onElementClick?: (id: string) => void;
-  onElementDrag?: (id: string, x: number, y: number) => void;
+export type CanvasTool = 'select' | 'hand' | 'connect';
+
+export interface CanvasHandle {
+  getCenterWorld: () => { x: number; y: number };
+  fitToContent: () => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  focusElement: (id: string) => void;
 }
 
-export default function Canvas({
-  elements,
-  flows,
-  diagramId,
-  onElementClick,
-  onElementDrag,
-}: CanvasProps) {
+interface CanvasProps {
+  elements: DiagramElement[];
+  flows: DiagramFlow[];
+  diagramId: string;
+  tool: CanvasTool;
+  selectedElementId: string | null;
+  selectedFlowId: string | null;
+  connectSourceId: string | null;
+  onToolChange: (tool: CanvasTool) => void;
+  onSelectElement: (id: string | null) => void;
+  onSelectFlow: (id: string | null) => void;
+  onMoveElement: (id: string, x: number, y: number) => void;
+  onResizeElement: (
+    id: string,
+    patch: { x: number; y: number; width: number; height: number }
+  ) => void;
+  onDropElement: (type: string, x: number, y: number) => void;
+  onConnectPick: (id: string) => void;
+  onCancelConnect: () => void;
+}
+
+interface Viewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+interface DragPreview {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+type Interaction =
+  | {
+      kind: 'pan';
+      startClientX: number;
+      startClientY: number;
+      originX: number;
+      originY: number;
+      deselectOnClick: boolean;
+    }
+  | {
+      kind: 'move';
+      id: string;
+      startClientX: number;
+      startClientY: number;
+      origX: number;
+      origY: number;
+    }
+  | {
+      kind: 'resize';
+      id: string;
+      handle: string;
+      startClientX: number;
+      startClientY: number;
+      origX: number;
+      origY: number;
+      origW: number;
+      origH: number;
+    };
+
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 2.5;
+const RESIZE_HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function isResizable(type: string): boolean {
+  return !isEventType(type) && !isGatewayType(type);
+}
+
+function getSelectionRadius(type: string, w: number, h: number): number {
+  if (isEventType(type)) return Math.min(w, h) / 2 + 7;
+  if (isGatewayType(type)) return 10;
+  if (isContainerType(type) || type === 'group') return 4;
+  if (type === 'annotation' || type === 'textAnnotation') return 10;
+  return 14;
+}
+
+const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
+  {
+    elements,
+    flows,
+    diagramId,
+    tool,
+    selectedElementId,
+    selectedFlowId,
+    connectSourceId,
+    onToolChange,
+    onSelectElement,
+    onSelectFlow,
+    onMoveElement,
+    onResizeElement,
+    onDropElement,
+    onConnectPick,
+    onCancelConnect,
+  },
+  ref
+) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragElementId, setDragElementId] = useState<string | null>(null);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+  const [viewport, setViewport] = useState<Viewport>({ x: 120, y: 90, zoom: 1 });
+  const viewportRef = useRef(viewport);
+  const [interaction, setInteraction] = useState<Interaction | null>(null);
+  const interactionRef = useRef<Interaction | null>(null);
+  const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
+  const dragPreviewRef = useRef<DragPreview | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
+  const [hoverWorld, setHoverWorld] = useState<{ x: number; y: number } | null>(null);
+  const fittedForDiagram = useRef<string>('');
+  const previousDiagram = useRef<string>('');
+
+  const elementsRef = useRef(elements);
+  elementsRef.current = elements;
+
+  const applyViewport = useCallback((next: Viewport) => {
+    viewportRef.current = next;
+    setViewport(next);
+  }, []);
+
+  const clientToWorld = useCallback((clientX: number, clientY: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const vp = viewportRef.current;
+    if (!rect) return { x: 0, y: 0 };
+    return {
+      x: (clientX - rect.left - vp.x) / vp.zoom,
+      y: (clientY - rect.top - vp.y) / vp.zoom,
+    };
+  }, []);
+
+  /* ----------------------------- Масштаб/панорама ----------------------------- */
+
+  const fitToContent = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const all = elementsRef.current;
+    const width = el.clientWidth;
+    const height = el.clientHeight;
+    if (width === 0 || height === 0) return;
+
+    if (all.length === 0) {
+      applyViewport({ x: 140, y: 110, zoom: 1 });
+      return;
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const item of all) {
+      minX = Math.min(minX, item.x);
+      minY = Math.min(minY, item.y);
+      maxX = Math.max(maxX, item.x + Math.max(item.width, 1));
+      maxY = Math.max(maxY, item.y + Math.max(item.height, 1));
+    }
+
+    const bboxW = Math.max(maxX - minX, 120);
+    const bboxH = Math.max(maxY - minY, 80);
+    const padding = 96;
+    const zoom = clamp(
+      Math.min((width - padding * 2) / bboxW, (height - padding * 2) / bboxH, 1.15),
+      0.3,
+      1.4
+    );
+    const x = (width - bboxW * zoom) / 2 - minX * zoom;
+    const y = (height - bboxH * zoom) / 2 - minY * zoom;
+    applyViewport({ x, y, zoom });
+  }, [applyViewport]);
+
+  const focusElement = useCallback(
+    (id: string) => {
+      const el = containerRef.current;
+      const item = elementsRef.current.find((e) => e.id === id);
+      if (!el || !item) return;
+      const vp = viewportRef.current;
+      const zoom = clamp(Math.max(vp.zoom, 0.9), 0.5, 1.4);
+      const cx = item.x + item.width / 2;
+      const cy = item.y + item.height / 2;
+      applyViewport({
+        zoom,
+        x: el.clientWidth / 2 - cx * zoom,
+        y: el.clientHeight / 2 - cy * zoom,
+      });
+    },
+    [applyViewport]
+  );
+
+  const zoomAtCenter = useCallback(
+    (factor: number) => {
+      const el = containerRef.current;
+      if (!el) return;
+      const vp = viewportRef.current;
+      const px = el.clientWidth / 2;
+      const py = el.clientHeight / 2;
+      const nextZoom = clamp(vp.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+      const wx = (px - vp.x) / vp.zoom;
+      const wy = (py - vp.y) / vp.zoom;
+      applyViewport({
+        zoom: nextZoom,
+        x: px - wx * nextZoom,
+        y: py - wy * nextZoom,
+      });
+    },
+    [applyViewport]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      getCenterWorld: () => {
+        const el = containerRef.current;
+        const vp = viewportRef.current;
+        if (!el) return { x: 300, y: 220 };
+        return {
+          x: (el.clientWidth / 2 - vp.x) / vp.zoom,
+          y: (el.clientHeight / 2 - vp.y) / vp.zoom,
+        };
+      },
+      fitToContent,
+      zoomIn: () => zoomAtCenter(1.2),
+      zoomOut: () => zoomAtCenter(1 / 1.2),
+      focusElement,
+    }),
+    [fitToContent, focusElement, zoomAtCenter]
+  );
+
+  // При смене диаграммы — сброс/автоподгонка вида
+  useEffect(() => {
+    if (previousDiagram.current === diagramId) return;
+    previousDiagram.current = diagramId;
+    fittedForDiagram.current = '';
+    if (!diagramId) {
+      applyViewport({ x: 120, y: 90, zoom: 1 });
+    } else {
+      applyViewport({ x: 140, y: 110, zoom: 1 });
+    }
+  }, [diagramId, applyViewport]);
 
   useEffect(() => {
-    if (!containerRef.current) return;
-  }, [elements, flows, diagramId]);
+    if (!diagramId || elements.length === 0) return;
+    if (fittedForDiagram.current === diagramId) return;
+    fittedForDiagram.current = diagramId;
+    const raf = requestAnimationFrame(() => fitToContent());
+    return () => cancelAnimationFrame(raf);
+  }, [diagramId, elements.length, fitToContent]);
 
-  const handleMouseDown = (e: React.MouseEvent, elementId: string) => {
-    e.stopPropagation();
-    setIsDragging(true);
-    setDragElementId(elementId);
-    const element = elements.find((el) => el.id === elementId);
-    if (element) {
-      setDragStart({ x: e.clientX - element.x, y: e.clientY - element.y });
-    }
-  };
+  // Масштабирование колесом мыши (непассивный слушатель)
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const vp = viewportRef.current;
+      const factor = Math.exp(-event.deltaY * 0.0015);
+      const nextZoom = clamp(vp.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+      if (nextZoom === vp.zoom) return;
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      const wx = (px - vp.x) / vp.zoom;
+      const wy = (py - vp.y) / vp.zoom;
+      applyViewport({
+        zoom: nextZoom,
+        x: px - wx * nextZoom,
+        y: py - wy * nextZoom,
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [applyViewport]);
 
-  const handleMouseUp = () => {
-    if (isDragging && dragElementId && onElementDrag) {
-      const element = elements.find((el) => el.id === dragElementId);
-      if (element) {
-        const rect = containerRef.current!.getBoundingClientRect();
-        onElementDrag(
-          dragElementId,
-          dragStart.x + (eClientX.current || 0) - rect.left,
-          dragStart.y + (eClientY.current || 0) - rect.top
-        );
+  /* ------------------------------ Перетаскивание ------------------------------ */
+
+  useEffect(() => {
+    interactionRef.current = interaction;
+    if (!interaction) return;
+
+    let moved = false;
+
+    const handleMove = (event: PointerEvent) => {
+      const current = interactionRef.current;
+      if (!current) return;
+      const vp = viewportRef.current;
+      const dxClient = event.clientX - current.startClientX;
+      const dyClient = event.clientY - current.startClientY;
+
+      if (current.kind === 'pan') {
+        if (!moved && Math.abs(dxClient) + Math.abs(dyClient) < 3) return;
+        moved = true;
+        applyViewport({ ...vp, x: current.originX + dxClient, y: current.originY + dyClient });
+        return;
       }
+
+      const dx = dxClient / vp.zoom;
+      const dy = dyClient / vp.zoom;
+
+      if (current.kind === 'move') {
+        if (!moved && Math.hypot(dxClient, dyClient) < 3) return;
+        moved = true;
+        const preview: DragPreview = {
+          id: current.id,
+          x: Math.round(current.origX + dx),
+          y: Math.round(current.origY + dy),
+          width: 0,
+          height: 0,
+        };
+        dragPreviewRef.current = preview;
+        setDragPreview(preview);
+        return;
+      }
+
+      if (current.kind === 'resize') {
+        moved = true;
+        const item = elementsRef.current.find((e) => e.id === current.id);
+        if (!item) return;
+        const meta = getElementMeta(item.elementType);
+        const minW = Math.min(meta.width, 100);
+        const minH = Math.min(meta.height, 52);
+        let x = current.origX;
+        let y = current.origY;
+        let width = current.origW;
+        let height = current.origH;
+        const h = current.handle;
+
+        if (h.includes('e')) width = Math.max(minW, current.origW + dx);
+        if (h.includes('s')) height = Math.max(minH, current.origH + dy);
+        if (h.includes('w')) {
+          width = Math.max(minW, current.origW - dx);
+          x = current.origX + (current.origW - width);
+        }
+        if (h.includes('n')) {
+          height = Math.max(minH, current.origH - dy);
+          y = current.origY + (current.origH - height);
+        }
+        const preview: DragPreview = {
+          id: current.id,
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.round(width),
+          height: Math.round(height),
+        };
+        dragPreviewRef.current = preview;
+        setDragPreview(preview);
+      }
+    };
+
+    const handleUp = (event: PointerEvent) => {
+      const current = interactionRef.current;
+      interactionRef.current = null;
+      setInteraction(null);
+
+      if (!current) return;
+      const vp = viewportRef.current;
+      const dxClient = event.clientX - current.startClientX;
+      const dyClient = event.clientY - current.startClientY;
+      const dx = dxClient / vp.zoom;
+      const dy = dyClient / vp.zoom;
+
+      if (current.kind === 'pan') {
+        setIsPanning(false);
+        if (!moved && current.deselectOnClick) {
+          if (tool === 'select') {
+            onSelectElement(null);
+            onSelectFlow(null);
+          } else if (tool === 'connect') {
+            onCancelConnect();
+          }
+        }
+        return;
+      }
+
+      if (current.kind === 'move') {
+        const preview = dragPreviewRef.current;
+        dragPreviewRef.current = null;
+        setDragPreview(null);
+        if (!moved) return;
+        if (preview) {
+          onMoveElement(
+            current.id,
+            Math.round(current.origX + dx),
+            Math.round(current.origY + dy)
+          );
+        } else {
+          onMoveElement(
+            current.id,
+            Math.round(current.origX + dx),
+            Math.round(current.origY + dy)
+          );
+        }
+        return;
+      }
+
+      if (current.kind === 'resize') {
+        const preview = dragPreviewRef.current;
+        dragPreviewRef.current = null;
+        setDragPreview(null);
+        if (!moved || !preview) return;
+        const width = Math.max(preview.width, 1);
+        const height = Math.max(preview.height, 1);
+        const x = preview.x;
+        const y = preview.y;
+        onResizeElement(current.id, { x, y, width, height });
+      }
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [interaction]);
+
+  /* --------------------------------- События --------------------------------- */
+
+  const startPan = (event: ReactPointerEvent) => {
+    if (event.button !== 0 && event.button !== 1) return;
+    event.preventDefault();
+    const vp = viewportRef.current;
+    setIsPanning(event.button === 0);
+    setInteraction({
+      kind: 'pan',
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      originX: vp.x,
+      originY: vp.y,
+      deselectOnClick: event.button === 0,
+    });
+  };
+
+  const handleBackgroundPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const target = event.target as Element;
+    if (target.closest('[data-element-id], [data-flow-id], .canvas-toolbar, button')) {
+      return;
     }
-    setIsDragging(false);
-    setDragElementId(null);
+    if (event.button === 1 || tool === 'hand') {
+      startPan(event);
+      return;
+    }
+    if (event.button === 0) {
+      startPan(event);
+    }
   };
 
-  const eClientX = useRef(0);
-  const eClientY = useRef(0);
+  const handleElementPointerDown = (
+    event: ReactPointerEvent<SVGGElement>,
+    element: DiagramElement
+  ) => {
+    if (event.button !== 0 && event.button !== 1) return;
+    event.stopPropagation();
+    if (tool === 'hand') return;
 
-  const handleMouseMove = (e: React.MouseEvent) => {
-    eClientX.current = e.clientX;
-    eClientY.current = e.clientY;
+    if (tool === 'connect') {
+      event.preventDefault();
+      onConnectPick(element.id);
+      return;
+    }
+
+    if (event.button !== 0) return;
+    event.preventDefault();
+    onSelectElement(element.id);
+    onSelectFlow(null);
+    setInteraction({
+      kind: 'move',
+      id: element.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origX: element.x,
+      origY: element.y,
+    });
   };
+
+  const handleResizePointerDown = (
+    event: ReactPointerEvent<SVGRectElement>,
+    element: DiagramElement,
+    handle: string
+  ) => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    onSelectElement(element.id);
+    onSelectFlow(null);
+    setInteraction({
+      kind: 'resize',
+      id: element.id,
+      handle,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origX: element.x,
+      origY: element.y,
+      origW: element.width,
+      origH: element.height,
+    });
+  };
+
+  const handleFlowPointerDown = (
+    event: ReactPointerEvent<SVGGElement>,
+    flow: DiagramFlow
+  ) => {
+    if (tool !== 'select') return;
+    event.stopPropagation();
+    event.preventDefault();
+    onSelectFlow(flow.id);
+    onSelectElement(null);
+  };
+
+  /* ------------------------------ Drag & Drop ------------------------------- */
+
+  const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!Array.from(event.dataTransfer.types).includes(ELEMENT_DND_MIME)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    if (!dropActive) setDropActive(true);
+  };
+
+  const handleDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+    const related = event.relatedTarget as Node | null;
+    if (!related || !containerRef.current?.contains(related)) {
+      setDropActive(false);
+    }
+  };
+
+  const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDropActive(false);
+    const type = event.dataTransfer.getData(ELEMENT_DND_MIME);
+    if (!type) return;
+    const point = clientToWorld(event.clientX, event.clientY);
+    onDropElement(type, Math.round(point.x), Math.round(point.y));
+  };
+
+  const handlePointerMoveHover = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (tool === 'connect' && connectSourceId) {
+      setHoverWorld(clientToWorld(event.clientX, event.clientY));
+    } else if (hoverWorld) {
+      setHoverWorld(null);
+    }
+  };
+
+  /* ------------------------------- Геометрия --------------------------------- */
+
+  const displayElements = useMemo(() => {
+    if (!dragPreview) return elements;
+    return elements.map((el) =>
+      el.id === dragPreview.id
+        ? {
+            ...el,
+            x: dragPreview.x,
+            y: dragPreview.y,
+            width: dragPreview.width || el.width,
+            height: dragPreview.height || el.height,
+          }
+        : el
+    );
+  }, [elements, dragPreview]);
+
+  const elementById = useMemo(() => {
+    const map = new Map<string, DiagramElement>();
+    for (const el of displayElements) map.set(el.id, el);
+    return map;
+  }, [displayElements]);
+
+  const sortedElements = useMemo(() => {
+    return displayElements
+      .map((el, index) => ({ el, index }))
+      .sort((a, b) => {
+        const layerDiff = elementLayer(a.el.elementType) - elementLayer(b.el.elementType);
+        return layerDiff !== 0 ? layerDiff : a.index - b.index;
+      })
+      .map((entry) => entry.el);
+  }, [displayElements]);
+
+  const containerElements = sortedElements.filter((el) => elementLayer(el.elementType) <= 2);
+  const nodeElements = sortedElements.filter((el) => elementLayer(el.elementType) > 2);
+
+  const selectedElement = selectedElementId
+    ? elementById.get(selectedElementId) || null
+    : null;
+  const connectSource = connectSourceId ? elementById.get(connectSourceId) || null : null;
+
+  const handleFitClick = () => fitToContent();
+
+  const worldClass = `canvas-world tool-${tool}`;
 
   return (
     <div
       ref={containerRef}
-      className="canvas-container"
-      style={{ width: '100%', height: '100%', position: 'relative', overflow: 'auto', background: '#f8fafc' }}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
+      className={`canvas-container tool-${tool} ${isPanning ? 'is-panning' : ''} ${
+        dropActive ? 'is-drop-target' : ''
+      }`}
+      style={{
+        backgroundImage: 'radial-gradient(circle, #cfd6e4 1.15px, transparent 1.15px)',
+        backgroundSize: `${24 * viewport.zoom}px ${24 * viewport.zoom}px`,
+        backgroundPosition: `${viewport.x}px ${viewport.y}px`,
+      }}
+      onPointerDown={handleBackgroundPointerDown}
+      onPointerMove={handlePointerMoveHover}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
     >
-      <svg
-        className="canvas-svg"
-        style={{ width: '100%', height: '100%', position: 'absolute', top: 0, left: 0 }}
-      >
-        {/* Потоки */}
-        {flows.map((flow) => {
-          const src = elements.find((e) => e.id === flow.sourceId);
-          const tgt = elements.find((e) => e.id === flow.targetId);
-          if (!src || !tgt) return null;
-          return (
-            <path
-              key={flow.id}
-              d={`M ${src.x + src.width / 2} ${src.y + src.height / 2} L ${tgt.x + tgt.width / 2} ${tgt.y + tgt.height / 2}`}
-              stroke="#64748b"
-              strokeWidth="2"
-              fill="none"
-              markerEnd="url(#arrowhead)"
-            />
-          );
-        })}
+      <svg className="canvas-svg" width="100%" height="100%" role="application" aria-label="Холст BPMN-диаграммы">
+        <defs>
+          <marker
+            id="arrow-default"
+            viewBox="0 0 10 10"
+            refX="8.5"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 0.6 L 10 5 L 0 9.4 z" fill="#64748b" />
+          </marker>
+          <marker
+            id="arrow-selected"
+            viewBox="0 0 10 10"
+            refX="8.5"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 0.6 L 10 5 L 0 9.4 z" fill="#4f46e5" />
+          </marker>
+          <marker
+            id="arrow-preview"
+            viewBox="0 0 10 10"
+            refX="8.5"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 0.6 L 10 5 L 0 9.4 z" fill="#4f46e5" />
+          </marker>
+        </defs>
 
-        {/* Элементы */}
-        {elements.map((el) => {
-          const color = getElementColor(el.elementType);
-          const isDraggingNow = isDragging && dragElementId === el.id;
-          return (
-            <g
-              key={el.id}
-              transform={`translate(${el.x}, ${el.y})`}
-              style={{ cursor: 'pointer' }}
-              onMouseDown={(e) => handleMouseDown(e, el.id)}
-              onClick={() => onElementClick?.(el.id)}
-            >
-              <rect
-                width={el.width}
-                height={el.height}
-                fill={color.bg}
-                stroke={color.border}
-                strokeWidth="2"
-                rx={el.elementType === 'startEvent' || el.elementType === 'endEvent' ? 50 : 4}
-                opacity={isDraggingNow ? 0.7 : 1}
+        <g className={worldClass} transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.zoom})`}>
+          {/* Контейнеры: пулы, дорожки, группы */}
+          <g className="layer-containers">
+            {containerElements.map((el) => (
+              <ElementNode
+                key={el.id}
+                element={el}
+                tool={tool}
+                onPointerDown={handleElementPointerDown}
               />
-              {el.elementType === 'startEvent' || el.elementType === 'endEvent' ? (
-                <circle
-                  cx={el.width / 2}
-                  cy={el.height / 2}
-                  r={el.elementType === 'startEvent' ? 12 : 10}
-                  fill={el.elementType === 'startEvent' ? '#22c55e' : '#ef4444'}
-                  stroke="white"
-                  strokeWidth="2"
-                />
-              ) : null}
-              <text
-                x={el.width / 2}
-                y={el.height / 2}
-                textAnchor="middle"
-                dominantBaseline="middle"
-                fill="#1e293b"
-                fontSize="12"
-                fontFamily="system-ui, sans-serif"
-                pointerEvents="none"
-              >
-                {el.name}
-              </text>
-            </g>
-          );
-        })}
+            ))}
+          </g>
+
+          {/* Потоки */}
+          <g className="layer-flows">
+            {flows.map((flow) => {
+              const source = elementById.get(flow.sourceId);
+              const target = elementById.get(flow.targetId);
+              if (!source || !target) return null;
+              const geometry = getFlowGeometry(source, target, flow);
+              const selected = flow.id === selectedFlowId;
+              const isMessage = flow.flowType === 'messageFlow';
+              const stroke = selected ? '#4f46e5' : '#64748b';
+              return (
+                <g
+                  key={flow.id}
+                  data-flow-id={flow.id}
+                  className={`flow-group ${selected ? 'is-selected' : ''}`}
+                  onPointerDown={(event) => handleFlowPointerDown(event, flow)}
+                >
+                  {selected && (
+                    <path
+                      d={geometry.d}
+                      fill="none"
+                      stroke="#4f46e5"
+                      strokeOpacity="0.16"
+                      strokeWidth="10"
+                      strokeLinecap="round"
+                    />
+                  )}
+                  <path
+                    d={geometry.d}
+                    fill="none"
+                    stroke={stroke}
+                    strokeWidth={selected ? 2.4 : 1.8}
+                    strokeLinecap="round"
+                    strokeDasharray={isMessage ? '7 5' : undefined}
+                    markerEnd={`url(#${selected ? 'arrow-selected' : 'arrow-default'})`}
+                  />
+                  {/* Широкая невидимая зона для клика */}
+                  <path d={geometry.d} fill="none" stroke="transparent" strokeWidth="14" className="flow-hit" />
+                  {flow.conditionExpression ? (
+                    <FlowLabel
+                      x={geometry.label.x}
+                      y={geometry.label.y}
+                      text={flow.conditionExpression}
+                      selected={selected}
+                    />
+                  ) : null}
+                </g>
+              );
+            })}
+          </g>
+
+          {/* Узлы: события, задачи, шлюзы, артефакты */}
+          <g className="layer-nodes">
+            {nodeElements.map((el) => (
+              <ElementNode
+                key={el.id}
+                element={el}
+                tool={tool}
+                onPointerDown={handleElementPointerDown}
+              />
+            ))}
+          </g>
+
+          {/* Слой выделения и ручек изменения размера */}
+          <g className="layer-overlay">
+            {selectedElement && (
+              <SelectionOverlay
+                element={selectedElement}
+                zoom={viewport.zoom}
+                showHandles={tool === 'select' && isResizable(selectedElement.elementType)}
+                onResizePointerDown={handleResizePointerDown}
+              />
+            )}
+            {connectSource && connectSource.id !== selectedElement?.id && (
+              <SelectionOutline element={connectSource} zoom={viewport.zoom} variant="connect" />
+            )}
+            {tool === 'connect' && connectSource && hoverWorld && (
+              <ConnectPreview
+                source={connectSource}
+                target={hoverWorld}
+                validTarget={!isSamePoint(connectSource, hoverWorld)}
+              />
+            )}
+          </g>
+        </g>
       </svg>
-      <defs>
-        <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="0" refY="3.5" orient="auto">
-          <polygon points="0 0, 10 3.5, 0 7" fill="#64748b" />
-        </marker>
-      </defs>
+
+      {/* Плавающая панель инструментов холста */}
+      <div className="canvas-toolbar" onPointerDown={(event) => event.stopPropagation()}>
+        <div className="tool-group" role="group" aria-label="Инструменты холста">
+          <ToolButton
+            active={tool === 'select'}
+            title="Выделение и перемещение (V)"
+            onClick={() => onToolChange('select')}
+          >
+            <CursorIcon size={17} />
+          </ToolButton>
+          <ToolButton
+            active={tool === 'hand'}
+            title="Панорама холста (H)"
+            onClick={() => onToolChange('hand')}
+          >
+            <HandIcon size={17} />
+          </ToolButton>
+          <ToolButton
+            active={tool === 'connect'}
+            title="Соединить элементы потоком (C)"
+            onClick={() => onToolChange(tool === 'connect' ? 'select' : 'connect')}
+          >
+            <ConnectIcon size={17} />
+          </ToolButton>
+        </div>
+        <div className="tool-divider" />
+        <div className="tool-group">
+          <ToolButton title="Уменьшить масштаб" onClick={() => zoomAtCenter(1 / 1.2)}>
+            <ZoomOutIcon size={17} />
+          </ToolButton>
+          <button
+            type="button"
+            className="zoom-readout"
+            title="Сбросить масштаб до 100%"
+            onClick={() => zoomAtCenter(1 / viewport.zoom)}
+          >
+            {Math.round(viewport.zoom * 100)}%
+          </button>
+          <ToolButton title="Увеличить масштаб" onClick={() => zoomAtCenter(1.2)}>
+            <ZoomInIcon size={17} />
+          </ToolButton>
+          <ToolButton title="Показать всю диаграмму" onClick={handleFitClick}>
+            <FitIcon size={17} />
+          </ToolButton>
+        </div>
+      </div>
+
+      {/* Подсказка режима соединения */}
+      {tool === 'connect' && (
+        <div className="connect-hint" onPointerDown={(event) => event.stopPropagation()}>
+          <span className="connect-hint-dot" />
+          {connectSourceId
+            ? 'Выберите целевой элемент, куда ведёт поток'
+            : 'Режим соединения: выберите исходный элемент'}
+          <button
+            type="button"
+            className="connect-hint-cancel"
+            onClick={onCancelConnect}
+            title="Отменить (Esc)"
+          >
+            Esc
+          </button>
+        </div>
+      )}
     </div>
+  );
+});
+
+export default Canvas;
+
+/* ========================================================================== */
+/*                            Вспомогательные части                            */
+/* ========================================================================== */
+
+function ToolButton({
+  active = false,
+  title,
+  onClick,
+  children,
+}: {
+  active?: boolean;
+  title: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className={`canvas-tool-btn ${active ? 'is-active' : ''}`}
+      title={title}
+      onClick={onClick}
+    >
+      {children}
+    </button>
   );
 }
 
-function getElementColor(type: string) {
-  const colors: Record<string, { bg: string; border: string }> = {
-    startEvent: { bg: '#dcfce7', border: '#16a34a' },
-    endEvent: { bg: '#fee2e2', border: '#dc2626' },
-    task: { bg: '#dbeafe', border: '#2563eb' },
-    serviceTask: { bg: '#e0e7ff', border: '#4f46e5' },
-    userTask: { bg: '#fce7f3', border: '#db2777' },
-    scriptTask: { bg: '#f0fdf4', border: '#15803d' },
-    exclusiveGateway: { bg: '#fffbeb', border: '#d97706' },
-    parallelGateway: { bg: '#fffbeb', border: '#d97706' },
-    inclusiveGateway: { bg: '#fffbeb', border: '#d97706' },
-    intermediateEvent: { bg: '#fef3c7', border: '#d97706' },
-    boundaryEvent: { bg: '#fef3c7', border: '#d97706' },
-    subprocess: { bg: '#f3f4f6', border: '#6b7280' },
-    callActivity: { bg: '#f3f4f6', border: '#6b7280' },
-    pool: { bg: '#ffffff', border: '#94a3b8' },
-    lane: { bg: '#f1f5f9', border: '#94a3b8' },
-    annotation: { bg: '#fef9c3', border: '#ca8a04' },
-    group: { bg: '#f8fafc', border: '#cbd5e1' },
-    gateway: { bg: '#fffbeb', border: '#d97706' },
+interface ElementNodeProps {
+  element: DiagramElement;
+  tool: CanvasTool;
+  onPointerDown: (event: ReactPointerEvent<SVGGElement>, element: DiagramElement) => void;
+}
+
+function ElementNode({ element, tool, onPointerDown }: ElementNodeProps) {
+  const { elementType, x, y, width, height, name } = element;
+  const interactive = tool !== 'hand';
+  const style = { cursor: tool === 'connect' ? 'crosshair' : tool === 'hand' ? 'grab' : 'pointer' };
+
+  return (
+    <g
+      data-element-id={element.id}
+      data-element-type={elementType}
+      transform={`translate(${x}, ${y})`}
+      style={style}
+      pointerEvents={tool === 'hand' ? 'none' : undefined}
+      onPointerDown={(event) => onPointerDown(event, element)}
+    >
+      {elementType === 'pool' || elementType === 'lane' ? (
+        <ContainerShape type={elementType} width={width} height={height} name={name} interactive={interactive} />
+      ) : elementType === 'group' ? (
+        <GroupShape width={width} height={height} name={name} interactive={interactive} />
+      ) : elementType === 'annotation' || elementType === 'textAnnotation' ? (
+        <AnnotationShape width={width} height={height} name={name} />
+      ) : isEventType(elementType) ? (
+        <EventShape type={elementType} width={width} height={height} name={name} />
+      ) : isGatewayType(elementType) ? (
+        <GatewayShape type={elementType} width={width} height={height} name={name} />
+      ) : (
+        <TaskShape type={elementType} width={width} height={height} name={name} />
+      )}
+    </g>
+  );
+}
+
+/* ------------------------------- Фигуры BPMN ------------------------------- */
+
+function EventShape({
+  type,
+  width,
+  height,
+  name,
+}: {
+  type: string;
+  width: number;
+  height: number;
+  name: string;
+}) {
+  const cx = width / 2;
+  const cy = height / 2;
+  const r = Math.max(10, Math.min(width, height) / 2 - 2);
+  const isStart = type === 'startEvent';
+  const isEnd = type === 'endEvent';
+  const stroke = isStart ? '#059669' : isEnd ? '#dc2626' : '#d97706';
+  const fill = isStart ? '#ecfdf5' : isEnd ? '#fef2f2' : '#fffbeb';
+  const lines = wrapText(name, Math.max(12, Math.floor(Math.max(width, 78) / 7)), 2);
+
+  return (
+    <>
+      <circle
+        cx={cx}
+        cy={cy}
+        r={r}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={isEnd ? 3.6 : 2}
+      />
+      {!isStart && !isEnd && <circle cx={cx} cy={cy} r={Math.max(4, r - 5)} fill="none" stroke={stroke} strokeWidth="1.5" />}
+      {type === 'boundaryEvent' && (
+        <path
+          d={`M ${cx - 4.5} ${cy - 4.5} l 9 9 m 0 -9 l -9 9`}
+          stroke={stroke}
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      )}
+      {lines.length > 0 && (
+        <text
+          x={cx}
+          y={height + 16}
+          textAnchor="middle"
+          fontSize="12"
+          fontWeight="500"
+          fill="#334155"
+          pointerEvents="none"
+        >
+          {lines.map((line, idx) => (
+            <tspan key={idx} x={cx} dy={idx === 0 ? 0 : 14}>
+              {line}
+            </tspan>
+          ))}
+        </text>
+      )}
+    </>
+  );
+}
+
+function GatewayShape({
+  type,
+  width,
+  height,
+  name,
+}: {
+  type: string;
+  width: number;
+  height: number;
+  name: string;
+}) {
+  const cx = width / 2;
+  const cy = height / 2;
+  const rx = width / 2 - 2;
+  const ry = height / 2 - 2;
+  const stroke = '#d97706';
+  const fill = '#fffbeb';
+  const lines = wrapText(name, 22, 2);
+
+  return (
+    <>
+      <polygon
+        points={`${cx},${cy - ry} ${cx + rx},${cy} ${cx},${cy + ry} ${cx - rx},${cy}`}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth="1.8"
+        strokeLinejoin="round"
+      />
+      {type === 'parallelGateway' ? (
+        <path
+          d={`M ${cx - 7} ${cy} h 14 M ${cx} ${cy - 7} v 14`}
+          stroke="#b45309"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+      ) : type === 'inclusiveGateway' ? (
+        <circle cx={cx} cy={cy} r="6" fill="none" stroke="#b45309" strokeWidth="2" />
+      ) : (
+        <path
+          d={`M ${cx - 5.5} ${cy - 5.5} l 11 11 m 0 -11 l -11 11`}
+          stroke="#b45309"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+      )}
+      {lines.length > 0 && (
+        <text
+          x={cx}
+          y={height + 15}
+          textAnchor="middle"
+          fontSize="11.5"
+          fontWeight="500"
+          fill="#475569"
+          pointerEvents="none"
+        >
+          {lines.map((line, idx) => (
+            <tspan key={idx} x={cx} dy={idx === 0 ? 0 : 13}>
+              {line}
+            </tspan>
+          ))}
+        </text>
+      )}
+    </>
+  );
+}
+
+function TaskShape({
+  type,
+  width,
+  height,
+  name,
+}: {
+  type: string;
+  width: number;
+  height: number;
+  name: string;
+}) {
+  const isSub = type === 'subprocess';
+  const isCall = type === 'callActivity';
+  const border = isCall ? '#1d4ed8' : '#94a3b8';
+  const borderWidth = isCall ? 2.6 : 1.5;
+  const badge = taskBadgeColor(type);
+  const maxChars = Math.max(8, Math.floor((width - 44) / 7.1));
+  const lines = wrapText(name, maxChars, 3);
+  const lineHeight = 16;
+  const total = lines.length * lineHeight;
+  const centerY = height / 2 + (isSub ? -5 : 0);
+  const firstDy = centerY - total / 2 + lineHeight * 0.72;
+
+  return (
+    <>
+      <rect
+        x={0}
+        y={0}
+        width={width}
+        height={height}
+        rx={12}
+        fill="#ffffff"
+        stroke={border}
+        strokeWidth={borderWidth}
+      />
+      {/* Левая акцентная полоска типа задачи */}
+      <rect x={1} y={1} width={4.5} height={height - 2} rx={2} fill={badge} opacity={0.85} />
+      <TaskGlyph type={type} x={14} y={10} color={badge} />
+      {isSub && (
+        <g transform={`translate(${width / 2 - 6}, ${height - 12})`}>
+          <rect width={12} height={12} rx={2.2} fill="#ffffff" stroke={border} strokeWidth="1.2" />
+          <path d="M 6 3 v 6 M 3 6 h 6" stroke={border} strokeWidth="1.4" strokeLinecap="round" />
+        </g>
+      )}
+      {lines.length > 0 && (
+        <text
+          x={width / 2 + 4}
+          y={firstDy}
+          textAnchor="middle"
+          fontSize="13"
+          fontWeight="500"
+          fill="#1e293b"
+          pointerEvents="none"
+        >
+          {lines.map((line, idx) => (
+            <tspan key={idx} x={width / 2 + 4} dy={idx === 0 ? 0 : lineHeight}>
+              {line}
+            </tspan>
+          ))}
+        </text>
+      )}
+    </>
+  );
+}
+
+function taskBadgeColor(type: string): string {
+  switch (type) {
+    case 'userTask':
+      return '#2563eb';
+    case 'serviceTask':
+      return '#4f46e5';
+    case 'scriptTask':
+      return '#0d9488';
+    case 'subprocess':
+      return '#0f766e';
+    case 'callActivity':
+      return '#1d4ed8';
+    default:
+      return '#3b82f6';
+  }
+}
+
+function TaskGlyph({
+  type,
+  x,
+  y,
+  color,
+}: {
+  type: string;
+  x: number;
+  y: number;
+  color: string;
+}) {
+  return (
+    <g transform={`translate(${x}, ${y})`} pointerEvents="none">
+      {type === 'userTask' ? (
+        <>
+          <circle cx="7" cy="4.5" r="2.6" fill={color} />
+          <path d="M 1.8 12.5 c 0.5 -3.2 2.4 -4.6 5.2 -4.6 s 4.7 1.4 5.2 4.6" fill={color} />
+        </>
+      ) : type === 'serviceTask' ? (
+        <>
+          <circle cx="7" cy="7" r="3.6" fill="none" stroke={color} strokeWidth="1.7" />
+          <path
+            d="M 7 1.2 v 1.8 M 7 11 v 1.8 M 1.2 7 h 1.8 M 11 7 h 1.8 M 2.9 2.9 l 1.3 1.3 M 9.8 9.8 l 1.3 1.3 M 11.1 2.9 l -1.3 1.3 M 4.2 9.8 l -1.3 1.3"
+            stroke={color}
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
+        </>
+      ) : type === 'scriptTask' ? (
+        <text
+          x="7"
+          y="9.6"
+          textAnchor="middle"
+          fontSize="8.5"
+          fontWeight="700"
+          fontFamily="Consolas, monospace"
+          fill={color}
+        >
+          {'</>'}
+        </text>
+      ) : type === 'callActivity' ? (
+        <path d="M 3.5 2 L 11 7 L 3.5 12 Z" fill={color} />
+      ) : type === 'subprocess' ? (
+        <>
+          <rect x="1" y="1.5" width="12" height="11" rx="2.2" fill="none" stroke={color} strokeWidth="1.5" />
+          <path d="M 4 5 h 6 M 4 8 h 4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
+        </>
+      ) : (
+        <>
+          <rect x="1.5" y="1.5" width="11" height="11" rx="2.4" fill="none" stroke={color} strokeWidth="1.6" />
+          <path d="m 4.4 7.3 1.9 1.9 3.4 -3.9" fill="none" stroke={color} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      )}
+    </g>
+  );
+}
+
+function ContainerShape({
+  type,
+  width,
+  height,
+  name,
+  interactive,
+}: {
+  type: string;
+  width: number;
+  height: number;
+  name: string;
+  interactive: boolean;
+}) {
+  const headerWidth = type === 'pool' ? 34 : 28;
+  const lines = wrapText(name, Math.max(6, Math.floor((height - 20) / 7.2)), 3);
+  const firstLineY = -((lines.length - 1) * 14) / 2 + 4;
+
+  return (
+    <>
+      <rect
+        x={0}
+        y={0}
+        width={width}
+        height={height}
+        rx={type === 'pool' ? 6 : 3}
+        fill={type === 'pool' ? '#ffffff' : '#fbfcfe'}
+        stroke="#94a3b8"
+        strokeWidth="1.5"
+        pointerEvents="none"
+      />
+      <rect
+        x={0}
+        y={0}
+        width={headerWidth}
+        height={height}
+        rx={type === 'pool' ? 6 : 3}
+        fill={type === 'pool' ? '#e8edf6' : '#eef2f8'}
+        stroke="#94a3b8"
+        strokeWidth="1.5"
+        style={{ cursor: interactive ? 'pointer' : 'grab' }}
+      />
+      <text
+        fontSize="12"
+        fontWeight="600"
+        fill="#475569"
+        textAnchor="middle"
+        transform={`translate(${headerWidth / 2}, ${height / 2}) rotate(-90)`}
+        pointerEvents="none"
+      >
+        {lines.map((line, idx) => (
+          <tspan key={idx} x={0} y={firstLineY + idx * 14}>
+            {line}
+          </tspan>
+        ))}
+      </text>
+      {/* Кликабельная рамка контейнера (не перекрывает содержимое) */}
+      <rect
+        x={0}
+        y={0}
+        width={width}
+        height={height}
+        rx={type === 'pool' ? 6 : 3}
+        fill="none"
+        stroke="transparent"
+        strokeWidth="6"
+        style={{ cursor: interactive ? 'pointer' : 'grab' }}
+      />
+    </>
+  );
+}
+
+function GroupShape({
+  width,
+  height,
+  name,
+  interactive,
+}: {
+  width: number;
+  height: number;
+  name: string;
+  interactive: boolean;
+}) {
+  return (
+    <>
+      <rect
+        x={0}
+        y={0}
+        width={width}
+        height={height}
+        rx={14}
+        fill="#f8fafc"
+        fillOpacity="0.55"
+        stroke="#94a3b8"
+        strokeWidth="1.6"
+        strokeDasharray="7 5"
+        pointerEvents="none"
+      />
+      <rect
+        x={0}
+        y={0}
+        width={width}
+        height={height}
+        rx={14}
+        fill="none"
+        stroke="transparent"
+        strokeWidth="6"
+        style={{ cursor: interactive ? 'pointer' : 'grab' }}
+      />
+      {name && (
+        <text x={14} y={22} fontSize="12.5" fontWeight="600" fill="#64748b" pointerEvents="none">
+          {wrapText(name, Math.max(10, Math.floor((width - 28) / 7)), 1)[0] || ''}
+        </text>
+      )}
+    </>
+  );
+}
+
+function AnnotationShape({
+  width,
+  height,
+  name,
+}: {
+  width: number;
+  height: number;
+  name: string;
+}) {
+  const lines = wrapText(name, Math.max(10, Math.floor((width - 34) / 6.8)), 4);
+  return (
+    <>
+      <path
+        d={`M 18 7 H 8 V ${height - 7} H 18`}
+        fill="none"
+        stroke="#ca8a04"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <rect x={0} y={0} width={width} height={height} fill="transparent" />
+      {lines.map((line, idx) => (
+        <text
+          key={idx}
+          x={26}
+          y={20 + idx * 16}
+          fontSize="12"
+          fill="#713f12"
+          pointerEvents="none"
+        >
+          {line}
+        </text>
+      ))}
+    </>
+  );
+}
+
+/* --------------------------- Выделение и ручки ----------------------------- */
+
+function SelectionOutline({
+  element,
+  zoom,
+  variant = 'selected',
+}: {
+  element: DiagramElement;
+  zoom: number;
+  variant?: 'selected' | 'connect';
+}) {
+  const pad = 6;
+  const rx = getSelectionRadius(element.elementType, element.width, element.height);
+  const stroke = variant === 'connect' ? '#0ea5e9' : '#4f46e5';
+  return (
+    <rect
+      x={element.x - pad}
+      y={element.y - pad}
+      width={element.width + pad * 2}
+      height={element.height + pad * 2}
+      rx={rx}
+      fill="none"
+      stroke={stroke}
+      strokeWidth={2 / zoom}
+      strokeDasharray={variant === 'connect' ? `${6 / zoom} ${4 / zoom}` : undefined}
+      pointerEvents="none"
+    />
+  );
+}
+
+function SelectionOverlay({
+  element,
+  zoom,
+  showHandles,
+  onResizePointerDown,
+}: {
+  element: DiagramElement;
+  zoom: number;
+  showHandles: boolean;
+  onResizePointerDown: (
+    event: ReactPointerEvent<SVGRectElement>,
+    element: DiagramElement,
+    handle: string
+  ) => void;
+}) {
+  const pad = 6;
+  const handleSize = 9 / zoom;
+  const half = handleSize / 2;
+  const left = element.x - pad;
+  const top = element.y - pad;
+  const right = element.x + element.width + pad;
+  const bottom = element.y + element.height + pad;
+  const midX = (left + right) / 2;
+  const midY = (top + bottom) / 2;
+
+  const positions: Record<string, { x: number; y: number; cursor: string }> = {
+    nw: { x: left, y: top, cursor: 'nwse-resize' },
+    n: { x: midX, y: top, cursor: 'ns-resize' },
+    ne: { x: right, y: top, cursor: 'nesw-resize' },
+    e: { x: right, y: midY, cursor: 'ew-resize' },
+    se: { x: right, y: bottom, cursor: 'nwse-resize' },
+    s: { x: midX, y: bottom, cursor: 'ns-resize' },
+    sw: { x: left, y: bottom, cursor: 'nesw-resize' },
+    w: { x: left, y: midY, cursor: 'ew-resize' },
   };
-  return colors[type] || colors.task;
+
+  return (
+    <>
+      <SelectionOutline element={element} zoom={zoom} />
+      {showHandles &&
+        RESIZE_HANDLES.map((handle) => {
+          const pos = positions[handle];
+          return (
+            <rect
+              key={handle}
+              data-handle={handle}
+              x={pos.x - half}
+              y={pos.y - half}
+              width={handleSize}
+              height={handleSize}
+              rx={2 / zoom}
+              fill="#ffffff"
+              stroke="#4f46e5"
+              strokeWidth={1.6 / zoom}
+              style={{ cursor: pos.cursor, pointerEvents: 'all' }}
+              onPointerDown={(event) => onResizePointerDown(event, element, handle)}
+            />
+          );
+        })}
+    </>
+  );
+}
+
+function ConnectPreview({
+  source,
+  target,
+  validTarget,
+}: {
+  source: DiagramElement;
+  target: { x: number; y: number };
+  validTarget: boolean;
+}) {
+  const sx = source.x + source.width / 2;
+  const sy = source.y + source.height / 2;
+  const dx = target.x - sx;
+  const dy = target.y - sy;
+  const bend = Math.max(30, Math.min(120, Math.hypot(dx, dy) * 0.35));
+  const d =
+    Math.abs(dx) >= Math.abs(dy)
+      ? `M ${source.x + (dx >= 0 ? source.width : 0)} ${sy} C ${
+          source.x + (dx >= 0 ? source.width : 0) + (dx >= 0 ? bend : -bend)
+        } ${sy}, ${target.x - (dx >= 0 ? bend : -bend)} ${target.y}, ${target.x} ${target.y}`
+      : `M ${sx} ${source.y + (dy >= 0 ? source.height : 0)} C ${sx} ${
+          source.y + (dy >= 0 ? source.height : 0) + (dy >= 0 ? bend : -bend)
+        }, ${target.x} ${target.y - (dy >= 0 ? bend : -bend)}, ${target.x} ${target.y}`;
+
+  return (
+    <path
+      d={d}
+      fill="none"
+      stroke={validTarget ? '#4f46e5' : '#94a3b8'}
+      strokeWidth="2"
+      strokeDasharray="6 5"
+      strokeLinecap="round"
+      markerEnd="url(#arrow-preview)"
+      pointerEvents="none"
+    />
+  );
+}
+
+/* --------------------------------- Потоки ---------------------------------- */
+
+interface FlowGeometry {
+  d: string;
+  label: { x: number; y: number };
+}
+
+function getFlowGeometry(
+  source: DiagramElement,
+  target: DiagramElement,
+  flow: DiagramFlow
+): FlowGeometry {
+  // Сохранённые точки изгиба (из импортированного BPMN)
+  if (flow.waypoints && flow.waypoints.length >= 2) {
+    const pts = flow.waypoints;
+    const d = pts
+      .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
+      .join(' ');
+    const midIndex = Math.max(0, Math.floor((pts.length - 1) / 2));
+    const a = pts[midIndex];
+    const b = pts[Math.min(pts.length - 1, midIndex + 1)];
+    return { d, label: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  }
+
+  const sCx = source.x + source.width / 2;
+  const sCy = source.y + source.height / 2;
+  const tCx = target.x + target.width / 2;
+  const tCy = target.y + target.height / 2;
+  const dx = tCx - sCx;
+  const dy = tCy - sCy;
+
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const dir = dx >= 0 ? 1 : -1;
+    const sx = source.x + (dir > 0 ? source.width : 0);
+    const sy = sCy;
+    const tx = target.x + (dir > 0 ? 0 : target.width);
+    const ty = tCy;
+    const bend = Math.max(40, Math.abs(tx - sx) * 0.45);
+    const c1x = sx + dir * bend;
+    const c2x = tx - dir * bend;
+    const d = `M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${ty}, ${tx} ${ty}`;
+    return {
+      d,
+      label: {
+        x: (sx + 3 * c1x + 3 * c2x + tx) / 8,
+        y: (sy + 3 * sy + 3 * ty + ty) / 8,
+      },
+    };
+  }
+
+  const dir = dy >= 0 ? 1 : -1;
+  const sx = sCx;
+  const sy = source.y + (dir > 0 ? source.height : 0);
+  const tx = tCx;
+  const ty = target.y + (dir > 0 ? 0 : target.height);
+  const bend = Math.max(40, Math.abs(ty - sy) * 0.45);
+  const c1y = sy + dir * bend;
+  const c2y = ty - dir * bend;
+  const d = `M ${sx} ${sy} C ${sx} ${c1y}, ${tx} ${c2y}, ${tx} ${ty}`;
+  return {
+    d,
+    label: {
+      x: (sx + 3 * sx + 3 * tx + tx) / 8,
+      y: (sy + 3 * c1y + 3 * c2y + ty) / 8,
+    },
+  };
+}
+
+function FlowLabel({
+  x,
+  y,
+  text,
+  selected,
+}: {
+  x: number;
+  y: number;
+  text: string;
+  selected: boolean;
+}) {
+  const display = text.length > 34 ? `${text.slice(0, 33)}…` : text;
+  const width = Math.max(26, display.length * 6.1 + 14);
+  return (
+    <g pointerEvents="none" transform={`translate(${x}, ${y})`}>
+      <rect
+        x={-width / 2}
+        y={-10}
+        width={width}
+        height={20}
+        rx={6}
+        fill="#ffffff"
+        stroke={selected ? '#a5b4fc' : '#e2e8f0'}
+        strokeWidth="1"
+      />
+      <text
+        x={0}
+        y={0.5}
+        textAnchor="middle"
+        dominantBaseline="middle"
+        fontSize="11"
+        fontWeight="500"
+        fill={selected ? '#4338ca' : '#475569'}
+      >
+        {display}
+      </text>
+    </g>
+  );
+}
+
+function isSamePoint(el: DiagramElement, point: { x: number; y: number }): boolean {
+  return (
+    point.x >= el.x &&
+    point.x <= el.x + el.width &&
+    point.y >= el.y &&
+    point.y <= el.y + el.height
+  );
 }

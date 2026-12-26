@@ -1,325 +1,1444 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useDiagramStore } from './stores/diagram';
-import { mcpClient } from './mcp_client';
-import Canvas from './components/Canvas';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDiagramStore, type DiagramElement, type DiagramFlow } from './stores/diagram';
+import { mcpClient, MCP_DISPLAY_ENDPOINT } from './mcp_client';
+import { getElementMeta, elementTypeLabel } from './bpmn';
+import Canvas, { type CanvasHandle, type CanvasTool } from './components/Canvas';
 import Toolbar from './components/Toolbar';
-import PropertiesPanel from './components/PropertiesPanel';
+import PropertiesPanel, { type ElementPatch } from './components/PropertiesPanel';
 import StatusBar from './components/StatusBar';
 import KnowledgePanel from './components/KnowledgePanel';
+import ResultsDrawer, { type ResultsTab } from './components/ResultsDrawer';
+import {
+  ConnectModal,
+  CreateProcessModal,
+  ImportProcessModal,
+  TemplatesModal,
+} from './components/Modals';
+import type {
+  AnalysisResult,
+  TemplateInfo,
+  ToastMessage,
+  ValidationIssue,
+  ValidationResult,
+} from './types';
+import {
+  AlertCircleIcon,
+  AlertTriangleIcon,
+  BookIcon,
+  CheckCircleIcon,
+  ConnectIcon,
+  DownloadIcon,
+  InfoIcon,
+  LayersIcon,
+  LightbulbIcon,
+  LogoIcon,
+  PlusIcon,
+  SparklesIcon,
+  UploadIcon,
+  XIcon,
+} from './components/icons';
 
 type ViewMode = 'canvas' | 'knowledge';
+type ModalKind = 'create' | 'import' | 'templates' | 'connect' | null;
+
+interface PendingConnect {
+  sourceId: string;
+  targetId: string;
+}
+
+interface CallResult {
+  ok: boolean;
+  data: any;
+  error?: string;
+}
+
+interface StarterSpec {
+  key: 'start' | 'task' | 'end';
+  elementType: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const STARTER_SPECS: StarterSpec[] = [
+  { key: 'start', elementType: 'startEvent', name: 'Начало', x: 140, y: 200, width: 44, height: 44 },
+  {
+    key: 'task',
+    elementType: 'task',
+    name: 'Обработать запрос',
+    x: 280,
+    y: 184,
+    width: 164,
+    height: 76,
+  },
+  { key: 'end', elementType: 'endEvent', name: 'Конец', x: 540, y: 200, width: 44, height: 44 },
+];
+
+const STARTER_LINKS: Array<[StarterSpec['key'], StarterSpec['key']]> = [
+  ['start', 'task'],
+  ['task', 'end'],
+];
+
+/* ------------------------- Нормализация ответов API ----------------------- */
+
+function normalizeElements(raw: unknown): DiagramElement[] {
+  if (!Array.isArray(raw)) return [];
+  const result: DiagramElement[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const data = item as Record<string, unknown>;
+    const id = typeof data.id === 'string' ? data.id : '';
+    const elementType = typeof data.elementType === 'string' ? data.elementType : '';
+    if (!id || !elementType) continue;
+    const meta = getElementMeta(elementType);
+
+    let properties: Record<string, unknown> = {};
+    if (data.properties && typeof data.properties === 'object' && !Array.isArray(data.properties)) {
+      properties = { ...(data.properties as Record<string, unknown>) };
+    } else if (typeof data.properties === 'string') {
+      try {
+        const parsed = JSON.parse(data.properties);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          properties = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // повреждённые properties игнорируем
+      }
+    }
+
+    const rawWidth = typeof data.width === 'number' ? data.width : Number(data.width);
+    const rawHeight = typeof data.height === 'number' ? data.height : Number(data.height);
+
+    result.push({
+      id,
+      elementType,
+      name: typeof data.name === 'string' ? data.name : '',
+      x: typeof data.x === 'number' ? data.x : Number(data.x) || 0,
+      y: typeof data.y === 'number' ? data.y : Number(data.y) || 0,
+      width: Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : meta.width,
+      height: Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : meta.height,
+      parentId: typeof data.parentId === 'string' ? data.parentId : null,
+      properties,
+    });
+  }
+  return result;
+}
+
+function normalizeFlows(raw: unknown): DiagramFlow[] {
+  if (!Array.isArray(raw)) return [];
+  const result: DiagramFlow[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const data = item as Record<string, unknown>;
+    const id = typeof data.id === 'string' ? data.id : '';
+    const sourceId = typeof data.sourceId === 'string' ? data.sourceId : '';
+    const targetId = typeof data.targetId === 'string' ? data.targetId : '';
+    if (!id || !sourceId || !targetId) continue;
+
+    const waypoints: Array<{ x: number; y: number }> = [];
+    if (Array.isArray(data.waypoints)) {
+      for (const point of data.waypoints) {
+        if (!point || typeof point !== 'object') continue;
+        const p = point as Record<string, unknown>;
+        const px = typeof p.x === 'number' ? p.x : Number(p.x);
+        const py = typeof p.y === 'number' ? p.y : Number(p.y);
+        if (Number.isFinite(px) && Number.isFinite(py)) waypoints.push({ x: px, y: py });
+      }
+    }
+
+    result.push({
+      id,
+      sourceId,
+      targetId,
+      flowType: data.flowType === 'messageFlow' ? 'messageFlow' : 'sequenceFlow',
+      conditionExpression:
+        typeof data.conditionExpression === 'string' && data.conditionExpression.trim()
+          ? data.conditionExpression
+          : null,
+      waypoints,
+    });
+  }
+  return result;
+}
+
+function normalizeIssues(raw: unknown): ValidationIssue[] {
+  if (!Array.isArray(raw)) return [];
+  const issues: ValidationIssue[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const data = item as Record<string, unknown>;
+    issues.push({
+      elementId: typeof data.elementId === 'string' ? data.elementId : null,
+      elementType: typeof data.elementType === 'string' ? data.elementType : undefined,
+      message: typeof data.message === 'string' ? data.message : 'Замечание валидации',
+      severity: typeof data.severity === 'string' ? data.severity : 'error',
+    });
+  }
+  return issues;
+}
+
+/* ---------------------- Свободное место для нового элемента ----------------- */
+
+function rectsOverlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+  gap = 18
+): boolean {
+  return !(
+    a.x + a.width + gap <= b.x ||
+    b.x + b.width + gap <= a.x ||
+    a.y + a.height + gap <= b.y ||
+    b.y + b.height + gap <= a.y
+  );
+}
+
+/**
+ * Ищет свободное место рядом с желаемой точкой, чтобы элементы, добавленные
+ * кликами по палитре, не накладывались друг на друга.
+ */
+function findFreeSpot(
+  elements: DiagramElement[],
+  desiredX: number,
+  desiredY: number,
+  width: number,
+  height: number
+): { x: number; y: number } {
+  const obstacles = elements.filter(
+    (el) => el.elementType !== 'pool' && el.elementType !== 'lane' && el.elementType !== 'group'
+  );
+  const step = 46;
+  const isFree = (x: number, y: number) => {
+    const candidate = { x, y, width, height };
+    return !obstacles.some((el) => rectsOverlap(candidate, el));
+  };
+
+  if (isFree(desiredX, desiredY)) return { x: desiredX, y: desiredY };
+
+  for (let radius = 1; radius <= 8; radius++) {
+    const offsets: Array<[number, number]> = [];
+    for (let i = -radius; i <= radius; i++) {
+      offsets.push([i, -radius], [i, radius], [radius, i], [-radius, i]);
+    }
+    for (const [ix, iy] of offsets) {
+      const x = desiredX + ix * step;
+      const y = desiredY + iy * step;
+      if (isFree(x, y)) return { x, y };
+    }
+  }
+  return { x: desiredX + step * 2, y: desiredY + step * 2 };
+}
+
+/* ================================== App =================================== */
 
 export default function App() {
   const [isConnected, setIsConnected] = useState(false);
   const [isChecking, setIsChecking] = useState(true);
   const [viewMode, setViewMode] = useState<ViewMode>('canvas');
+  const [tool, setTool] = useState<CanvasTool>('select');
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [selectedFlowId, setSelectedFlowId] = useState<string | null>(null);
+  const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
+  const [pendingConnect, setPendingConnect] = useState<PendingConnect | null>(null);
+  const [modal, setModal] = useState<ModalKind>(null);
+  const [resultsOpen, setResultsOpen] = useState(false);
+  const [resultsTab, setResultsTab] = useState<ResultsTab>('validation');
+  const [validation, setValidation] = useState<ValidationResult | null>(null);
+  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
+  const [stale, setStale] = useState(false);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [busyCount, setBusyCount] = useState(0);
+  const [templates, setTemplates] = useState<TemplateInfo[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
+
+  const canvasRef = useRef<CanvasHandle>(null);
+  const toastSeq = useRef(0);
+  const restoredRef = useRef(false);
+
   const {
     diagramId,
     processId,
     name,
     elements,
     flows,
-    isLoading,
-    error,
     setDiagram,
     addElement,
     updateElement,
     deleteElement,
-    removeFlowsForElement,
-    setLoading,
-    setError,
+    addFlow,
+    clearDiagram,
   } = useDiagramStore();
 
-  useEffect(() => {
-    const checkConnection = async () => {
-      setIsChecking(true);
+  const isBusy = busyCount > 0;
+
+  /* ---------------------------- Уведомления ------------------------------- */
+
+  const pushToast = useCallback(
+    (kind: ToastMessage['kind'], message: string, title?: string) => {
+      toastSeq.current += 1;
+      const id = toastSeq.current;
+      setToasts((prev) => [...prev.slice(-3), { id, kind, message, title }]);
+      window.setTimeout(
+        () => setToasts((prev) => prev.filter((toast) => toast.id !== id)),
+        kind === 'error' ? 6500 : 4200
+      );
+    },
+    []
+  );
+
+  /* ----------------------------- MCP-вызовы ------------------------------- */
+
+  const call = useCallback(
+    async (
+      toolName: string,
+      args: Record<string, unknown>,
+      options: { silent?: boolean } = {}
+    ): Promise<CallResult> => {
+      setBusyCount((count) => count + 1);
       try {
-        const ok = await mcpClient.healthCheck();
-        setIsConnected(ok);
-      } catch {
+        const response = await mcpClient.callTool<any>(toolName, args);
+        if (response.success) {
+          return { ok: true, data: response.data };
+        }
+        const message = response.error?.message || `Ошибка вызова ${toolName}`;
+        if (!options.silent) pushToast('error', message);
+        return { ok: false, data: null, error: message };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
         setIsConnected(false);
+        if (!options.silent) pushToast('error', message);
+        return { ok: false, data: null, error: message };
       } finally {
-        setIsChecking(false);
+        setBusyCount((count) => Math.max(0, count - 1));
       }
-    };
-    checkConnection();
+    },
+    [pushToast]
+  );
+
+  /* ------------------------------ Загрузка -------------------------------- */
+
+  const checkConnection = useCallback(async (): Promise<boolean> => {
+    setIsChecking(true);
+    try {
+      const ok = await mcpClient.healthCheck();
+      setIsConnected(ok);
+      return ok;
+    } catch {
+      setIsConnected(false);
+      return false;
+    } finally {
+      setIsChecking(false);
+    }
   }, []);
 
-  const handleCreateProcess = useCallback(async () => {
-    const procName = window.prompt ? window.prompt('Название процесса:', 'Новый процесс') : 'Новый процесс';
-    if (!procName) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const result: any = await mcpClient.callTool('process.create', {
-        name: procName,
-      });
-      if (result.success) {
-        const { diagramId: did, processId: pid, xml } = result.data || {};
-        setDiagram(did, pid, procName, [], []);
-        if (xml) {
-          await mcpClient.callTool('process.import_xml', { xml });
-        }
-      } else {
-        setError(result.error?.message || 'Не удалось создать процесс');
-      }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [setDiagram, setLoading, setError]);
+  const openDiagramById = useCallback(
+    async (id: string): Promise<boolean> => {
+      const res = await call('process.open', { diagramId: id });
+      if (!res.ok || !res.data) return false;
+      const data = res.data;
+      setDiagram(
+        typeof data.diagramId === 'string' && data.diagramId ? data.diagramId : id,
+        typeof data.processId === 'string' ? data.processId : '',
+        typeof data.name === 'string' && data.name ? data.name : 'Процесс',
+        normalizeElements(data.elements),
+        normalizeFlows(data.flows)
+      );
+      setSelectedElementId(null);
+      setSelectedFlowId(null);
+      setConnectSourceId(null);
+      setPendingConnect(null);
+      setValidation(null);
+      setAnalysis(null);
+      setStale(false);
+      setResultsOpen(false);
+      setTool('select');
+      return true;
+    },
+    [call, setDiagram]
+  );
 
-  const handleValidate = useCallback(async () => {
-    if (!diagramId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const result: any = await mcpClient.callTool('process.validate', {
-        diagramId,
-        severity: 'all',
-      });
-      if (result.success) {
-        const { valid, errors, warnings } = result.data || {};
-        if (!valid) {
-          setError(
-            `Валидация не пройдена: ${errors.length} ошибок, ${warnings.length} предупреждений`
-          );
-        } else {
-          setError('Валидация пройдена успешно');
-        }
-      } else {
-        setError(result.error?.message || 'Ошибка валидации');
-      }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [diagramId, setLoading, setError]);
-
-  const handleAnalyze = useCallback(async () => {
-    if (!diagramId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const result: any = await mcpClient.callTool('process.analyze', {
-        diagramId,
-        depth: 'basic',
-      });
-      if (result.success) {
-        const { bottlenecks, questions, suggestions } = result.data || {};
-        setError(
-          `Анализ завершён: ${bottlenecks?.length || 0} узких мест, ${questions?.length || 0} вопросов, ${suggestions?.length || 0} предложений`
+  // Восстановление последней диаграммы после запуска приложения
+  useEffect(() => {
+    if (restoredRef.current) return;
+    restoredRef.current = true;
+    void (async () => {
+      const ok = await checkConnection();
+      if (!ok) return;
+      if (!diagramId) return;
+      const res = await mcpClient.callTool<any>('process.open', { diagramId });
+      if (res.success && res.data) {
+        const data = res.data;
+        setDiagram(
+          typeof data.diagramId === 'string' && data.diagramId ? data.diagramId : diagramId,
+          typeof data.processId === 'string' ? data.processId : '',
+          typeof data.name === 'string' && data.name ? data.name : 'Процесс',
+          normalizeElements(data.elements),
+          normalizeFlows(data.flows)
         );
       } else {
-        setError(result.error?.message || 'Ошибка анализа');
+        clearDiagram();
       }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [diagramId, setLoading, setError]);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const handleAddElement = useCallback(async (type: string, label: string, x: number, y: number) => {
+  /* ------------------------------ Выделение ------------------------------- */
+
+  const handleSelectElement = useCallback((id: string | null) => {
+    setSelectedElementId(id);
+    if (id) setSelectedFlowId(null);
+  }, []);
+
+  const handleSelectFlow = useCallback((id: string | null) => {
+    setSelectedFlowId(id);
+    if (id) setSelectedElementId(null);
+  }, []);
+
+  const handleToolChange = useCallback((next: CanvasTool) => {
+    setTool(next);
+    if (next !== 'connect') setConnectSourceId(null);
+  }, []);
+
+  /* --------------------------- Создание процесса -------------------------- */
+
+  const seedStarterChain = useCallback(
+    async (targetDiagramId: string) => {
+      const createdElements: DiagramElement[] = [];
+      const createdFlows: DiagramFlow[] = [];
+      const ids: Partial<Record<StarterSpec['key'], string>> = {};
+
+      for (const spec of STARTER_SPECS) {
+        const res = await call('process.add_element', {
+          diagramId: targetDiagramId,
+          elementType: spec.elementType,
+          name: spec.name,
+          x: spec.x,
+          y: spec.y,
+          width: spec.width,
+          height: spec.height,
+        });
+        const newId = typeof res.data?.elementId === 'string' ? res.data.elementId : '';
+        if (res.ok && newId) {
+          ids[spec.key] = newId;
+          createdElements.push({
+            id: newId,
+            elementType: spec.elementType,
+            name: spec.name,
+            x: spec.x,
+            y: spec.y,
+            width: spec.width,
+            height: spec.height,
+            parentId: null,
+            properties: {},
+          });
+        }
+      }
+
+      for (const [from, to] of STARTER_LINKS) {
+        const sourceId = ids[from];
+        const targetId = ids[to];
+        if (!sourceId || !targetId) continue;
+        const res = await call('process.connect', {
+          diagramId: targetDiagramId,
+          sourceId,
+          targetId,
+          flowType: 'sequenceFlow',
+        });
+        const flowId = typeof res.data?.flowId === 'string' ? res.data.flowId : '';
+        if (res.ok && flowId) {
+          createdFlows.push({
+            id: flowId,
+            sourceId,
+            targetId,
+            flowType: 'sequenceFlow',
+            conditionExpression: null,
+            waypoints: [],
+          });
+        }
+      }
+
+      return { elements: createdElements, flows: createdFlows };
+    },
+    [call]
+  );
+
+  const handleCreateProcess = useCallback(
+    async (procName: string, starter: 'chain' | 'empty'): Promise<boolean> => {
+      const res = await call('process.create', { name: procName });
+      const newDiagramId = typeof res.data?.diagramId === 'string' ? res.data.diagramId : '';
+      if (!res.ok || !newDiagramId) return false;
+      const newProcessId = typeof res.data?.processId === 'string' ? res.data.processId : '';
+
+      let newElements: DiagramElement[] = [];
+      let newFlows: DiagramFlow[] = [];
+      if (starter === 'chain') {
+        const seeded = await seedStarterChain(newDiagramId);
+        newElements = seeded.elements;
+        newFlows = seeded.flows;
+      }
+
+      setDiagram(newDiagramId, newProcessId, procName, newElements, newFlows);
+      const taskElement = newElements.find((el) => el.elementType === 'task') || newElements[0];
+      setSelectedElementId(taskElement?.id ?? null);
+      setSelectedFlowId(null);
+      setConnectSourceId(null);
+      setPendingConnect(null);
+      setValidation(null);
+      setAnalysis(null);
+      setStale(false);
+      setResultsOpen(false);
+      setTool('select');
+      setViewMode('canvas');
+      pushToast('success', `Процесс «${procName}» создан и сохранён локально`, 'Готово');
+      return true;
+    },
+    [call, seedStarterChain, setDiagram, pushToast]
+  );
+
+  const handleSeedStarter = useCallback(async () => {
     if (!diagramId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const result: any = await mcpClient.callTool('process.add_element', {
+    const seeded = await seedStarterChain(diagramId);
+    if (seeded.elements.length === 0) return;
+    for (const element of seeded.elements) addElement(element);
+    for (const flow of seeded.flows) addFlow(flow);
+    const taskElement = seeded.elements.find((el) => el.elementType === 'task') || seeded.elements[0];
+    setSelectedElementId(taskElement?.id ?? null);
+    setSelectedFlowId(null);
+    setTool('select');
+    setStale(true);
+    requestAnimationFrame(() => canvasRef.current?.fitToContent());
+    pushToast('success', 'Базовая цепочка «Начало → Задача → Конец» добавлена на холст');
+  }, [diagramId, seedStarterChain, addElement, addFlow, pushToast]);
+
+  /* ------------------------------- Импорт XML ----------------------------- */
+
+  const handleImportXml = useCallback(
+    async (xml: string): Promise<boolean> => {
+      const res = await call('process.import_xml', { xml });
+      const importedId = typeof res.data?.diagramId === 'string' ? res.data.diagramId : '';
+      if (!res.ok || !importedId) return false;
+      const opened = await openDiagramById(importedId);
+      if (!opened) return false;
+      setViewMode('canvas');
+      const elCount = Number(res.data?.elementCount) || 0;
+      const flCount = Number(res.data?.flowCount) || 0;
+      pushToast(
+        'success',
+        `Импортировано элементов: ${elCount}, потоков: ${flCount}`,
+        'BPMN 2.0 XML'
+      );
+      return true;
+    },
+    [call, openDiagramById, pushToast]
+  );
+
+  /* ------------------------------- Шаблоны -------------------------------- */
+
+  const loadTemplates = useCallback(async () => {
+    setTemplatesLoading(true);
+    setTemplatesError(null);
+    const res = await call('templates.list', {}, { silent: true });
+    if (res.ok && Array.isArray(res.data?.templates)) {
+      setTemplates(res.data.templates as TemplateInfo[]);
+    } else {
+      setTemplatesError(res.error || 'Не удалось загрузить список шаблонов');
+    }
+    setTemplatesLoading(false);
+  }, [call]);
+
+  const openTemplatesModal = useCallback(() => {
+    setModal('templates');
+    void loadTemplates();
+  }, [loadTemplates]);
+
+  const handleApplyTemplate = useCallback(
+    async (templateId: string): Promise<boolean> => {
+      if (!processId) {
+        pushToast('warning', 'Сначала создайте процесс — шаблон применяется к его проекту');
+        return false;
+      }
+      const res = await call('templates.apply', { templateId, projectId: processId });
+      const newDiagramId = typeof res.data?.diagramId === 'string' ? res.data.diagramId : '';
+      if (!res.ok || !newDiagramId) return false;
+      const opened = await openDiagramById(newDiagramId);
+      if (!opened) return false;
+      setViewMode('canvas');
+      setModal(null);
+      pushToast('success', res.data?.message || 'Шаблон применён', 'Шаблоны процессов');
+      return true;
+    },
+    [processId, call, openDiagramById, pushToast]
+  );
+
+  /* ------------------------------ Элементы -------------------------------- */
+
+  const handleAddElementAt = useCallback(
+    async (type: string, x: number, y: number) => {
+      if (!diagramId) return;
+      const meta = getElementMeta(type);
+      const width = meta.width;
+      const height = meta.height;
+      const res = await call('process.add_element', {
         diagramId,
         elementType: type,
-        name: label,
+        name: meta.defaultName,
+        x,
+        y,
+        width,
+        height,
+      });
+      const newId = typeof res.data?.elementId === 'string' ? res.data.elementId : '';
+      if (!res.ok || !newId) return;
+      addElement({
+        id: newId,
+        elementType: type,
+        name: meta.defaultName,
+        x,
+        y,
+        width,
+        height,
+        parentId: null,
+        properties: {},
+      });
+      setSelectedElementId(newId);
+      setSelectedFlowId(null);
+      setConnectSourceId(null);
+      setTool('select');
+      setStale(true);
+    },
+    [diagramId, call, addElement]
+  );
+
+  const handlePaletteAdd = useCallback(
+    (type: string) => {
+      if (!diagramId) return;
+      const meta = getElementMeta(type);
+      const center = canvasRef.current?.getCenterWorld() ?? { x: 360, y: 220 };
+      const spot = findFreeSpot(
+        elements,
+        Math.round(center.x - meta.width / 2),
+        Math.round(center.y - meta.height / 2),
+        meta.width,
+        meta.height
+      );
+      void handleAddElementAt(type, Math.round(spot.x), Math.round(spot.y));
+    },
+    [diagramId, elements, handleAddElementAt]
+  );
+
+  const handleDropElement = useCallback(
+    (type: string, worldX: number, worldY: number) => {
+      const meta = getElementMeta(type);
+      void handleAddElementAt(
+        type,
+        Math.round(worldX - meta.width / 2),
+        Math.round(worldY - meta.height / 2)
+      );
+    },
+    [handleAddElementAt]
+  );
+
+  const handleUpdateElement = useCallback(
+    async (id: string, patch: ElementPatch) => {
+      if (!diagramId) return;
+      const previous = elements.find((element) => element.id === id);
+      if (!previous) return;
+      updateElement(id, patch);
+      setStale(true);
+      const res = await call(
+        'process.update_element',
+        { diagramId, elementId: id, patch },
+        { silent: true }
+      );
+      if (!res.ok) {
+        updateElement(id, {
+          name: previous.name,
+          x: previous.x,
+          y: previous.y,
+          width: previous.width,
+          height: previous.height,
+          properties: previous.properties,
+        });
+        pushToast('error', res.error || 'Не удалось сохранить изменения');
+      }
+    },
+    [diagramId, elements, updateElement, call, pushToast]
+  );
+
+  const handleMoveElement = useCallback(
+    async (id: string, x: number, y: number) => {
+      if (!diagramId) return;
+      const previous = elements.find((element) => element.id === id);
+      if (!previous || (previous.x === x && previous.y === y)) return;
+      updateElement(id, { x, y });
+      setStale(true);
+      const res = await call(
+        'process.update_element',
+        { diagramId, elementId: id, patch: { x, y } },
+        { silent: true }
+      );
+      if (!res.ok) {
+        updateElement(id, { x: previous.x, y: previous.y });
+        pushToast('error', res.error || 'Не удалось переместить элемент');
+      }
+    },
+    [diagramId, elements, updateElement, call, pushToast]
+  );
+
+  const handleResizeElement = useCallback(
+    async (id: string, patch: { x: number; y: number; width: number; height: number }) => {
+      if (!diagramId) return;
+      const previous = elements.find((element) => element.id === id);
+      if (!previous) return;
+      updateElement(id, patch);
+      setStale(true);
+      const res = await call(
+        'process.update_element',
+        { diagramId, elementId: id, patch },
+        { silent: true }
+      );
+      if (!res.ok) {
+        updateElement(id, {
+          x: previous.x,
+          y: previous.y,
+          width: previous.width,
+          height: previous.height,
+        });
+        pushToast('error', res.error || 'Не удалось изменить размер элемента');
+      }
+    },
+    [diagramId, elements, updateElement, call, pushToast]
+  );
+
+  const handleDuplicateElement = useCallback(
+    async (element: DiagramElement) => {
+      if (!diagramId) return;
+      const meta = getElementMeta(element.elementType);
+      const x = Math.round(element.x + 28);
+      const y = Math.round(element.y + 28);
+      const baseName = element.name || meta.defaultName || 'Элемент';
+      const newName = `${baseName} (копия)`.slice(0, 120);
+      const res = await call('process.clone_element', {
+        diagramId,
+        sourceId: element.id,
+        name: newName,
         x,
         y,
       });
-      if (result.success) {
-        const elementId = result.data?.elementId;
-        addElement({
-          id: elementId,
-          elementType: type,
-          name: label,
-          x,
-          y,
-          width: 100,
-          height: 60,
-          properties: {},
-        });
-        setSelectedElementId(elementId);
-      } else {
-        setError(result.error?.message || 'Не удалось добавить элемент');
-      }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [diagramId, addElement, setLoading, setError]);
+      const newId = typeof res.data?.elementId === 'string' ? res.data.elementId : '';
+      if (!res.ok || !newId) return;
+      addElement({ ...element, id: newId, name: newName, x, y, properties: { ...element.properties } });
+      setSelectedElementId(newId);
+      setSelectedFlowId(null);
+      setTool('select');
+      setStale(true);
+      pushToast('success', `Создана копия элемента «${baseName}»`);
+    },
+    [diagramId, call, addElement, pushToast]
+  );
 
-  const handleElementDrag = useCallback(async (id: string, x: number, y: number) => {
+  const handleDeleteElement = useCallback(
+    async (element: DiagramElement) => {
+      if (!diagramId) return;
+      const relatedFlows = flows.filter(
+        (flow) => flow.sourceId === element.id || flow.targetId === element.id
+      );
+      const res = await call('process.delete_element', { diagramId, elementId: element.id });
+      if (!res.ok) return;
+
+      deleteElement(element.id);
+      setSelectedElementId((current) => (current === element.id ? null : current));
+      if (selectedFlowId && relatedFlows.some((flow) => flow.id === selectedFlowId)) {
+        setSelectedFlowId(null);
+      }
+      setConnectSourceId((current) => (current === element.id ? null : current));
+      setPendingConnect((current) =>
+        current && (current.sourceId === element.id || current.targetId === element.id)
+          ? null
+          : current
+      );
+      setStale(true);
+      const label = element.name || elementTypeLabel(element.elementType);
+      pushToast(
+        'info',
+        relatedFlows.length > 0
+          ? `Элемент «${label}» удалён вместе со связанными потоками (${relatedFlows.length})`
+          : `Элемент «${label}» удалён`
+      );
+    },
+    [diagramId, flows, selectedFlowId, call, deleteElement, pushToast]
+  );
+
+  /* ------------------------------- Потоки --------------------------------- */
+
+  const handleConnectPick = useCallback(
+    (id: string) => {
+      if (!connectSourceId) {
+        setConnectSourceId(id);
+        return;
+      }
+      if (connectSourceId === id) return;
+      const source = elements.find((element) => element.id === connectSourceId);
+      const target = elements.find((element) => element.id === id);
+      if (!source || !target) {
+        setConnectSourceId(null);
+        return;
+      }
+      setPendingConnect({ sourceId: source.id, targetId: target.id });
+      setModal('connect');
+    },
+    [connectSourceId, elements]
+  );
+
+  const connectPair = useMemo(() => {
+    if (!pendingConnect) return null;
+    const source = elements.find((element) => element.id === pendingConnect.sourceId);
+    const target = elements.find((element) => element.id === pendingConnect.targetId);
+    return source && target ? { source, target } : null;
+  }, [pendingConnect, elements]);
+
+  const handleConnectSubmit = useCallback(
+    async (flowType: 'sequenceFlow' | 'messageFlow', condition: string): Promise<boolean> => {
+      if (!diagramId || !pendingConnect) return false;
+      const { sourceId, targetId } = pendingConnect;
+      const duplicate = flows.some(
+        (flow) => flow.sourceId === sourceId && flow.targetId === targetId && flow.flowType === flowType
+      );
+      if (duplicate) {
+        pushToast('warning', 'Такой поток уже существует — выберите другой тип или элементы');
+        return false;
+      }
+      const payload: Record<string, unknown> = { diagramId, sourceId, targetId, flowType };
+      if (condition) payload.conditionExpression = condition;
+      const res = await call('process.connect', payload);
+      const flowId = typeof res.data?.flowId === 'string' ? res.data.flowId : '';
+      if (!res.ok || !flowId) return false;
+
+      const flow: DiagramFlow = {
+        id: flowId,
+        sourceId,
+        targetId,
+        flowType,
+        conditionExpression: condition || null,
+        waypoints: [],
+      };
+      addFlow(flow);
+      setSelectedFlowId(flowId);
+      setSelectedElementId(null);
+      setConnectSourceId(null);
+      setPendingConnect(null);
+      setTool('select');
+      setStale(true);
+      pushToast('success', condition ? `Поток создан с условием: ${condition}` : 'Поток создан');
+      return true;
+    },
+    [diagramId, pendingConnect, flows, call, addFlow, pushToast]
+  );
+
+  /* ----------------------- Проверка и анализ CBOK ------------------------- */
+
+  const handleValidate = useCallback(async (): Promise<ValidationResult | null> => {
+    if (!diagramId) return null;
+    const res = await call('process.validate', { diagramId, severity: 'all' });
+    if (!res.ok) return null;
+    const data = res.data || {};
+    const result: ValidationResult = {
+      valid: Boolean(data.valid),
+      errors: normalizeIssues(data.errors),
+      warnings: normalizeIssues(data.warnings),
+    };
+    setValidation(result);
+    setResultsTab('validation');
+    setResultsOpen(true);
+    setStale(false);
+    if (result.valid) {
+      pushToast(
+        'success',
+        result.warnings.length > 0
+          ? `Ошибок нет, предупреждений: ${result.warnings.length}`
+          : 'Ошибок и предупреждений не найдено',
+        'Проверка BPMN'
+      );
+    } else {
+      pushToast(
+        'warning',
+        `Ошибок: ${result.errors.length}, предупреждений: ${result.warnings.length}`,
+        'Проверка BPMN'
+      );
+    }
+    return result;
+  }, [diagramId, call, pushToast]);
+
+  const handleAnalyze = useCallback(async () => {
     if (!diagramId) return;
-    try {
-      await mcpClient.callTool('process.update_element', {
-        diagramId,
-        elementId: id,
-        patch: { x, y },
-      });
-      updateElement(id, { x, y });
-    } catch (err: any) {
-      setError(err.message);
-    }
-  }, [diagramId, updateElement, setError]);
+    const res = await call('process.analyze', { diagramId, depth: 'full' });
+    if (!res.ok) return;
+    const data = res.data || {};
+    const result: AnalysisResult = {
+      bottlenecks: Array.isArray(data.bottlenecks) ? data.bottlenecks : [],
+      questions: Array.isArray(data.questions) ? data.questions : [],
+      suggestions: Array.isArray(data.suggestions) ? data.suggestions : [],
+      metrics: data.metrics && typeof data.metrics === 'object' ? data.metrics : {},
+      reportId: typeof data.reportId === 'string' ? data.reportId : undefined,
+    };
+    setAnalysis(result);
+    setResultsTab('analysis');
+    setResultsOpen(true);
+    setStale(false);
+    pushToast(
+      'info',
+      `Узких мест: ${result.bottlenecks.length}, вопросов: ${result.questions.length}, предложений: ${result.suggestions.length}`,
+      'Анализ BPM CBOK'
+    );
+  }, [diagramId, call, pushToast]);
 
-  const handleElementClick = useCallback((id: string) => {
-    setSelectedElementId(id);
-  }, []);
-
-  const handleDeleteElement = useCallback(async () => {
-    if (!selectedElementId || !diagramId) return;
-    if (!window.confirm('Удалить элемент и все связанные потоки?')) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const result: any = await mcpClient.callTool('process.delete_element', {
-        diagramId,
-        elementId: selectedElementId,
-      });
-      if (result.success) {
-        deleteElement(selectedElementId);
-        removeFlowsForElement(selectedElementId);
-        setSelectedElementId(null);
-      } else {
-        setError(result.error?.message || 'Не удалось удалить элемент');
+  const handleFocusElement = useCallback(
+    (id: string) => {
+      const element = elements.find((item) => item.id === id);
+      if (!element) {
+        pushToast('info', 'Элемент не найден на текущей диаграмме — возможно, он был удалён');
+        return;
       }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedElementId, diagramId, deleteElement, removeFlowsForElement, setLoading, setError]);
+      setViewMode('canvas');
+      setSelectedElementId(id);
+      setSelectedFlowId(null);
+      setTool('select');
+      setConnectSourceId(null);
+      requestAnimationFrame(() => canvasRef.current?.focusElement(id));
+    },
+    [elements, pushToast]
+  );
+
+  /* -------------------------------- Экспорт ------------------------------- */
 
   const handleExportXml = useCallback(async () => {
     if (!diagramId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const result: any = await mcpClient.callTool('process.export_xml', {
-        diagramId,
-      });
-      if (result.success) {
-        const xml = result.data?.xml || '';
-        const blob = new Blob([xml], { type: 'application/xml' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${name || 'process'}.bpmn`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        setError('BPMN 2.0 XML экспортирован');
-      } else {
-        setError(result.error?.message || 'Ошибка экспорта');
-      }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
+    const res = await call('process.export_xml', { diagramId });
+    if (!res.ok) return;
+    const xml = typeof res.data?.xml === 'string' ? res.data.xml : '';
+    if (!xml) {
+      pushToast('error', 'Сервер вернул пустой XML');
+      return;
     }
-  }, [diagramId, name, setLoading, setError]);
+    const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeName = (name || 'process').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'process';
+    link.href = url;
+    link.download = `${safeName}.bpmn`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    pushToast('success', `Файл ${safeName}.bpmn сохранён в загрузки`, 'Экспорт BPMN 2.0');
+  }, [diagramId, name, call, pushToast]);
+
+  /* --------------------------- Горячие клавиши ---------------------------- */
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (modal) return; // модальные окна обрабатывают Esc сами
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (viewMode !== 'canvas') return;
+
+      if (event.key === 'Escape') {
+        if (connectSourceId) {
+          setConnectSourceId(null);
+        } else if (tool === 'connect') {
+          setTool('select');
+        } else {
+          setSelectedElementId(null);
+          setSelectedFlowId(null);
+        }
+        return;
+      }
+
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (selectedElementId) {
+          const element = elements.find((item) => item.id === selectedElementId);
+          if (element) {
+            event.preventDefault();
+            void handleDeleteElement(element);
+          }
+        } else if (selectedFlowId) {
+          event.preventDefault();
+          pushToast(
+            'info',
+            'Поток нельзя удалить отдельно: выберите элемент, чтобы удалить его вместе с потоками',
+            'Удаление'
+          );
+        }
+        return;
+      }
+
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+      switch (event.key.toLowerCase()) {
+        case 'v':
+          setTool('select');
+          setConnectSourceId(null);
+          break;
+        case 'h':
+          setTool('hand');
+          setConnectSourceId(null);
+          break;
+        case 'c':
+          setTool('connect');
+          setConnectSourceId(null);
+          break;
+        case 'f':
+          canvasRef.current?.fitToContent();
+          break;
+        default:
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    modal,
+    viewMode,
+    tool,
+    connectSourceId,
+    selectedElementId,
+    selectedFlowId,
+    elements,
+    handleDeleteElement,
+    pushToast,
+  ]);
+
+  /* -------------------------------- Render -------------------------------- */
+
+  const selectedElement = selectedElementId
+    ? elements.find((element) => element.id === selectedElementId) || null
+    : null;
+  const selectedLabel = selectedElement
+    ? selectedElement.name || elementTypeLabel(selectedElement.elementType)
+    : selectedFlowId
+      ? 'Поток'
+      : null;
 
   return (
     <div className="app">
       <header className="app-header">
-        <h1>BPM AI Studio</h1>
+        <div className="header-brand">
+          <span className="brand-mark">
+            <LogoIcon size={34} />
+          </span>
+          <div className="brand-text">
+            <div className="brand-title">BPM AI Studio</div>
+            <div className="brand-subtitle">BPMN 2.0 · BPM CBOK · локальный ИИ-контур</div>
+          </div>
+        </div>
+
+        <div className="header-doc">
+          {diagramId ? (
+            <div className="doc-chip" title={`ID диаграммы: ${diagramId}`}>
+              <span className="doc-chip-dot" />
+              <span className="doc-chip-name">{name || 'Без названия'}</span>
+              <span className="doc-chip-id">{diagramId.slice(0, 8)}</span>
+            </div>
+          ) : (
+            <div className="doc-chip is-empty">Процесс не выбран</div>
+          )}
+        </div>
+
         <div className="header-actions">
           <button
-            disabled={!isConnected || isLoading}
-            onClick={handleCreateProcess}
-            className="btn btn-primary"
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setModal('create')}
+            disabled={!isConnected || isBusy}
+            title="Создать новый BPMN-процесс"
           >
-            {isLoading ? 'Создание...' : 'Создать процесс'}
+            <PlusIcon size={15} />
+            Создать
           </button>
           <button
-            disabled={!diagramId || isLoading}
-            onClick={handleValidate}
-            className="btn btn-secondary"
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setModal('import')}
+            disabled={!isConnected || isBusy}
+            title="Импортировать BPMN 2.0 XML"
           >
-            Валидация
+            <UploadIcon size={15} />
+            Импорт
           </button>
           <button
-            disabled={!diagramId || isLoading}
-            onClick={handleAnalyze}
-            className="btn btn-secondary"
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={openTemplatesModal}
+            disabled={!isConnected || isBusy}
+            title="Шаблоны процессов: SCOR, APQC PCF, Портер, SIPOC, O2C, P2P"
           >
-            Анализ (CBOK)
+            <LayersIcon size={15} />
+            Шаблоны
+          </button>
+
+          <span className="header-divider" />
+
+          <button
+            type="button"
+            className={`btn btn-secondary btn-sm ${validation ? 'has-result' : ''}`}
+            onClick={() => {
+              void handleValidate();
+            }}
+            disabled={!diagramId || isBusy || viewMode !== 'canvas'}
+            title="Статическая проверка диаграммы BPMN"
+          >
+            <CheckCircleIcon size={15} />
+            Проверка
           </button>
           <button
-            disabled={!diagramId || isLoading}
-            onClick={handleExportXml}
-            className="btn btn-secondary"
+            type="button"
+            className={`btn btn-secondary btn-sm ${analysis ? 'has-result' : ''}`}
+            onClick={() => {
+              void handleAnalyze();
+            }}
+            disabled={!diagramId || isBusy || viewMode !== 'canvas'}
+            title="Анализ процесса по методологии BPM CBOK"
           >
+            <SparklesIcon size={15} />
+            Анализ CBOK
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              void handleExportXml();
+            }}
+            disabled={!diagramId || isBusy}
+            title="Экспорт диаграммы в BPMN 2.0 XML"
+          >
+            <DownloadIcon size={15} />
             Экспорт XML
           </button>
+
+          <span className="header-divider" />
+
           <button
-            onClick={() => setViewMode('knowledge')}
-            className={`btn btn-secondary ${viewMode === 'knowledge' ? 'btn-active' : ''}`}
+            type="button"
+            className={`btn btn-secondary btn-sm ${viewMode === 'knowledge' ? 'is-active' : ''}`}
+            onClick={() => setViewMode(viewMode === 'knowledge' ? 'canvas' : 'knowledge')}
+            title="База знаний BPM CBOK"
           >
+            <BookIcon size={15} />
             База знаний
           </button>
         </div>
       </header>
 
-      <div className="app-body">
-        {viewMode === 'canvas' ? (
-          <>
-            <aside className="sidebar">
-              <h2>Элементы</h2>
-              <Toolbar onAddElement={handleAddElement} />
-              {diagramId && (
-                <div className="toolbar-hint">
-                  Диаграмма: {diagramId.substring(0, 8)}...
-                </div>
-              )}
-            </aside>
-
-            <main className="canvas-area">
-              <Canvas
-                elements={elements}
-                flows={flows}
-                diagramId={diagramId || ''}
-                onElementClick={handleElementClick}
-                onElementDrag={handleElementDrag}
-              />
-            </main>
-
-            <aside className="properties">
-              <PropertiesPanel
-                elements={elements}
-                flows={flows}
-                selectedElementId={selectedElementId}
-                onDelete={handleDeleteElement}
-              />
-            </aside>
-          </>
-        ) : (
+      {viewMode === 'knowledge' ? (
+        <div className="app-body knowledge-body">
           <KnowledgePanel />
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="app-body editor-layout">
+          <aside className="sidebar palette-sidebar">
+            <Toolbar disabled={!diagramId || isBusy} onAddElement={handlePaletteAdd} />
+          </aside>
+
+          <main className="workspace">
+            {diagramId ? (
+              <>
+                <Canvas
+                  ref={canvasRef}
+                  elements={elements}
+                  flows={flows}
+                  diagramId={diagramId}
+                  tool={tool}
+                  selectedElementId={selectedElementId}
+                  selectedFlowId={selectedFlowId}
+                  connectSourceId={connectSourceId}
+                  onToolChange={handleToolChange}
+                  onSelectElement={handleSelectElement}
+                  onSelectFlow={handleSelectFlow}
+                  onMoveElement={handleMoveElement}
+                  onResizeElement={handleResizeElement}
+                  onDropElement={handleDropElement}
+                  onConnectPick={handleConnectPick}
+                  onCancelConnect={() => setConnectSourceId(null)}
+                />
+
+                {resultsOpen && (
+                  <ResultsDrawer
+                    tab={resultsTab}
+                    onTabChange={setResultsTab}
+                    onClose={() => setResultsOpen(false)}
+                    validation={validation}
+                    analysis={analysis}
+                    hasDiagram={Boolean(diagramId)}
+                    isBusy={isBusy}
+                    stale={stale}
+                    onRunValidation={() => {
+                      void handleValidate();
+                    }}
+                    onRunAnalysis={() => {
+                      void handleAnalyze();
+                    }}
+                    onFocusElement={handleFocusElement}
+                  />
+                )}
+              </>
+            ) : (
+              <EmptyWorkspace
+                connected={isConnected}
+                checking={isChecking}
+                onCreate={() => setModal('create')}
+                onImport={() => setModal('import')}
+                onTemplates={openTemplatesModal}
+                onKnowledge={() => setViewMode('knowledge')}
+                onRecheck={() => {
+                  void checkConnection();
+                }}
+              />
+            )}
+          </main>
+
+          <aside className="sidebar properties-sidebar">
+            <PropertiesPanel
+              diagramName={name}
+              diagramId={diagramId}
+              elements={elements}
+              flows={flows}
+              selectedElementId={selectedElementId}
+              selectedFlowId={selectedFlowId}
+              validation={validation}
+              analysis={analysis}
+              onUpdateElement={handleUpdateElement}
+              onDeleteElement={(element) => {
+                void handleDeleteElement(element);
+              }}
+              onDuplicateElement={(element) => {
+                void handleDuplicateElement(element);
+              }}
+              onSelectElement={handleSelectElement}
+              onSelectFlow={handleSelectFlow}
+              onSeedStarter={() => {
+                void handleSeedStarter();
+              }}
+            />
+          </aside>
+        </div>
+      )}
 
       <footer className="app-footer">
         <StatusBar
           isConnected={isConnected}
           isChecking={isChecking}
+          diagramName={name}
           diagramId={diagramId}
-          processId={processId}
           elementCount={elements.length}
           flowCount={flows.length}
-          error={error}
+          selectedLabel={selectedLabel}
+          stale={stale && Boolean(validation || analysis)}
+          onRecheck={() => {
+            void checkConnection();
+          }}
         />
       </footer>
+
+      {/* ------------------------------ Модальные окна ------------------------ */}
+
+      {modal === 'create' && (
+        <CreateProcessModal onClose={() => setModal(null)} onCreate={handleCreateProcess} />
+      )}
+      {modal === 'import' && (
+        <ImportProcessModal onClose={() => setModal(null)} onImport={handleImportXml} />
+      )}
+      {modal === 'templates' && (
+        <TemplatesModal
+          templates={templates}
+          loading={templatesLoading}
+          error={templatesError}
+          hasProcess={Boolean(processId)}
+          busy={isBusy}
+          onRefresh={() => {
+            void loadTemplates();
+          }}
+          onApply={handleApplyTemplate}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal === 'connect' && connectPair && (
+        <ConnectModal
+          source={connectPair.source}
+          target={connectPair.target}
+          onClose={() => {
+            setModal(null);
+            setPendingConnect(null);
+          }}
+          onSubmit={handleConnectSubmit}
+        />
+      )}
+
+      {/* ------------------------------- Уведомления -------------------------- */}
+
+      <div className="toast-stack" aria-live="polite">
+        {toasts.map((toast) => {
+          const Icon =
+            toast.kind === 'success'
+              ? CheckCircleIcon
+              : toast.kind === 'error'
+                ? AlertCircleIcon
+                : toast.kind === 'warning'
+                  ? AlertTriangleIcon
+                  : InfoIcon;
+          return (
+            <div key={toast.id} className={`toast toast-${toast.kind}`} role="status">
+              <span className="toast-icon">
+                <Icon size={17} />
+              </span>
+              <div className="toast-body">
+                {toast.title && <div className="toast-title">{toast.title}</div>}
+                <div className="toast-message">{toast.message}</div>
+              </div>
+              <button
+                type="button"
+                className="toast-close"
+                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== toast.id))}
+                title="Закрыть уведомление"
+              >
+                <XIcon size={14} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------- Экран приветствия --------------------------- */
+
+interface EmptyWorkspaceProps {
+  connected: boolean;
+  checking: boolean;
+  onCreate: () => void;
+  onImport: () => void;
+  onTemplates: () => void;
+  onKnowledge: () => void;
+  onRecheck: () => void;
+}
+
+function EmptyWorkspace({
+  connected,
+  checking,
+  onCreate,
+  onImport,
+  onTemplates,
+  onKnowledge,
+  onRecheck,
+}: EmptyWorkspaceProps) {
+  return (
+    <div className="welcome">
+      <div className="welcome-panel">
+        <div className="welcome-kicker">
+          <SparklesIcon size={14} />
+          Рабочее пространство процесса
+        </div>
+        <h1 className="welcome-title">Проектируйте процессы, понятные людям и ИИ-агентам</h1>
+        <p className="welcome-text">
+          BPM AI Studio объединяет визуальный редактор BPMN 2.0, методологию BPM CBOK и встроенный
+          MCP-сервер. Нарисуйте процесс, проверьте его на ошибки, получите узкие места и уточняющие
+          вопросы — всё локально, без облака.
+        </p>
+
+        <div className="welcome-actions">
+          <button type="button" className="btn btn-primary" onClick={onCreate} disabled={!connected}>
+            <PlusIcon size={16} />
+            Создать процесс
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={onImport} disabled={!connected}>
+            <UploadIcon size={16} />
+            Импортировать BPMN
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={onTemplates}
+            disabled={!connected}
+          >
+            <LayersIcon size={16} />
+            Шаблоны
+          </button>
+        </div>
+
+        {!connected && (
+          <div className="welcome-offline">
+            {checking ? (
+              <>
+                <InfoIcon size={15} />
+                Проверяем соединение с локальным MCP-сервером…
+              </>
+            ) : (
+              <>
+                <AlertCircleIcon size={15} />
+                MCP-сервер недоступен. Запустите приложение или повторите проверку.
+                <button type="button" className="link-btn" onClick={onRecheck}>
+                  Проверить снова
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        <div className="welcome-features">
+          <div className="welcome-feature">
+            <span className="welcome-feature-icon indigo">
+              <LayersIcon size={19} />
+            </span>
+            <div className="welcome-feature-title">Визуальный BPMN 2.0</div>
+            <div className="welcome-feature-text">
+              События, задачи, шлюзы, пулы и дорожки. Соединяйте элементы потоками, меняйте размер
+              и масштабируйте холст.
+            </div>
+          </div>
+          <div className="welcome-feature">
+            <span className="welcome-feature-icon amber">
+              <LightbulbIcon size={19} />
+            </span>
+            <div className="welcome-feature-title">Проверка и анализ CBOK</div>
+            <div className="welcome-feature-text">
+              Статическая валидация диаграммы, поиск узких мест, корневые причины и уточняющие
+              вопросы к аналитику.
+            </div>
+          </div>
+          <div className="welcome-feature">
+            <span className="welcome-feature-icon emerald">
+              <ConnectIcon size={19} />
+            </span>
+            <div className="welcome-feature-title">MCP для ваших агентов</div>
+            <div className="welcome-feature-text">
+              22 инструмента на <code>{MCP_DISPLAY_ENDPOINT}</code>: подключайте Claude, Cursor,
+              OpenCode или собственного агента.
+            </div>
+          </div>
+        </div>
+
+        <div className="welcome-knowledge">
+          <BookIcon size={16} />
+          <span>
+            Впервые здесь? Откройте{' '}
+            <button type="button" className="link-btn" onClick={onKnowledge}>
+              базу знаний BPM CBOK
+            </button>{' '}
+            — 8 статей с правилами моделирования и анализа процессов.
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

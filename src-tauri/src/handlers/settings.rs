@@ -45,11 +45,13 @@ impl SettingsHandlers {
 
     /// Сохранить настройку приложения
     pub async fn set(_state: &AppState, args: Value) -> Result<Value, Value> {
-        let key = args.get("key")
+        let key = args
+            .get("key")
             .and_then(|v| v.as_str())
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'key'" }))?;
 
-        let value = args.get("value")
+        let value = args
+            .get("value")
             .ok_or_else(|| json!({ "code": -32602, "message": "Missing 'value'" }))?;
 
         info!("system.settings.set: key={} value={}", key, value);
