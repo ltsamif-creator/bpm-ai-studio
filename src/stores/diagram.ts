@@ -38,6 +38,7 @@ export interface DiagramState {
     elements: DiagramElement[],
     flows: DiagramFlow[]
   ) => void;
+  setContent: (elements: DiagramElement[], flows: DiagramFlow[]) => void;
   addElement: (element: DiagramElement) => void;
   updateElement: (id: string, patch: Partial<DiagramElement>) => void;
   deleteElement: (id: string) => void;
@@ -68,6 +69,8 @@ export const useDiagramStore = create<DiagramState>()(
           flows,
           error: null,
         }),
+
+      setContent: (elements, flows) => set({ elements, flows }),
 
       addElement: (element) =>
         set((state) => ({ elements: [...state.elements, element] })),

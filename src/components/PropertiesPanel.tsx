@@ -228,6 +228,17 @@ function ElementEditor({
       : ''
   );
   const [valueType, setValueType] = useState(String(element.properties?.valueType ?? ''));
+  const [functionFormula, setFunctionFormula] = useState(
+    String(element.properties?.functionFormula ?? '')
+  );
+  const [functionalType, setFunctionalType] = useState(
+    String(element.properties?.functionalType ?? '')
+  );
+  const [significance, setSignificance] = useState(
+    element.properties?.significance !== undefined && element.properties?.significance !== null
+      ? String(element.properties.significance)
+      : ''
+  );
   const [positionId, setPositionId] = useState(
     String(element.properties?.assigneePositionId ?? '')
   );
@@ -254,6 +265,18 @@ function ElementEditor({
     () => setValueType(String(element.properties?.valueType ?? '')),
     [element.properties?.valueType]
   );
+  useEffect(
+    () => setFunctionFormula(String(element.properties?.functionFormula ?? '')),
+    [element.properties?.functionFormula]
+  );
+  useEffect(
+    () => setFunctionalType(String(element.properties?.functionalType ?? '')),
+    [element.properties?.functionalType]
+  );
+  useEffect(() => {
+    const raw = element.properties?.significance;
+    setSignificance(raw !== undefined && raw !== null ? String(raw) : '');
+  }, [element.properties?.significance]);
   useEffect(
     () => setPositionId(String(element.properties?.assigneePositionId ?? '')),
     [element.properties?.assigneePositionId]
@@ -282,6 +305,10 @@ function ElementEditor({
   const currentDuration =
     element.properties?.durationMin !== undefined && element.properties?.durationMin !== null
       ? Number(element.properties.durationMin)
+      : NaN;
+  const currentSignificance =
+    element.properties?.significance !== undefined && element.properties?.significance !== null
+      ? Number(element.properties.significance)
       : NaN;
 
   const commitName = () => {
@@ -339,6 +366,31 @@ function ElementEditor({
     const next = Math.round(parsed * 100) / 100;
     if (next !== currentDuration) commitProperties({ durationMin: next });
     setDurationMin(String(next));
+  };
+
+  const commitFunctionFormula = () => {
+    const next = functionFormula.trim();
+    if (next !== String(element.properties?.functionFormula ?? '')) {
+      commitProperties({ functionFormula: next });
+    }
+  };
+
+  const commitSignificance = () => {
+    const raw = significance.trim().replace(',', '.');
+    if (!raw) {
+      if (!Number.isNaN(currentSignificance)) commitProperties({ significance: '' });
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
+      setSignificance(
+        Number.isFinite(currentSignificance) ? String(currentSignificance) : ''
+      );
+      return;
+    }
+    const next = Math.round(parsed * 10) / 10;
+    if (next !== currentSignificance) commitProperties({ significance: next });
+    setSignificance(String(next));
   };
 
   return (
@@ -454,6 +506,68 @@ function ElementEditor({
               </select>
             </label>
           </div>
+
+          <label className="field">
+            <span className="field-label">Формула функции (глагол + существительное)</span>
+            <input
+              className="input"
+              type="text"
+              maxLength={160}
+              value={functionFormula}
+              placeholder="Например, «Оформляет заказ»"
+              onChange={(event) => setFunctionFormula(event.target.value)}
+              onBlur={commitFunctionFormula}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') (event.target as HTMLInputElement).blur();
+              }}
+            />
+            <span className="field-hint">
+              Функция формулируется в настоящем времени: глагол + существительное, без названий
+              шагов и деталей. Используется в функциональном анализе ФСА.
+            </span>
+          </label>
+
+          <div className="field-grid">
+            <label className="field">
+              <span className="field-label">Тип функции (ФСА)</span>
+              <select
+                className="select"
+                value={functionalType}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setFunctionalType(next);
+                  commitProperties({ functionalType: next });
+                }}
+              >
+                <option value="">Авто по типу ценности</option>
+                <option value="main">Главная (main)</option>
+                <option value="auxiliary">Вспомогательная (auxiliary)</option>
+                <option value="excessive">Избыточная (excessive)</option>
+                <option value="missing">Недостающая (missing)</option>
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">Значимость (0–10)</span>
+              <input
+                className="input"
+                type="number"
+                min={0}
+                max={10}
+                step="0.5"
+                value={significance}
+                placeholder="Например, 8"
+                onChange={(event) => setSignificance(event.target.value)}
+                onBlur={commitSignificance}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') (event.target as HTMLInputElement).blur();
+                }}
+              />
+            </label>
+          </div>
+          <span className="field-hint">
+            Значимость функции оценивается по шкале 0–10 (экспертно, опросом потребителя или
+            парными сравнениями). Без неё ФСА не рассчитает Fi и коэффициент Ci − Fi.
+          </span>
 
           <label className="field">
             <span className="field-label">Должность (ставка)</span>
@@ -876,6 +990,8 @@ function DiagramOverview({
           <ShortcutRow keys="Shift+клик" label="Добавить элемент к выделению" />
           <ShortcutRow keys="Рамка" label="Выделить несколько элементов" />
           <ShortcutRow keys="Delete" label="Удалить выбранные элементы" />
+          <ShortcutRow keys="Ctrl+Z" label="Отменить действие (до 10)" />
+          <ShortcutRow keys="Ctrl+Y" label="Повторить действие" />
           <ShortcutRow keys="Esc" label="Снять выделение / отмена" />
           <ShortcutRow keys="Колесо" label="Масштаб холста" />
         </div>

@@ -515,4 +515,258 @@ impl RegistryHandlers {
             },
         }))
     }
+
+    /// Полностью заменяет состав диаграммы (элементы и потоки) снимком состояния.
+    /// Используется механизмом отмены/повтора действий (Ctrl+Z / Ctrl+Y) в интерфейсе.
+    /// Сохраняет исходные id элементов и потоков, свойства, геометрию и условия.
+    pub fn restore_content(
+        state: &AppState,
+        diagram_id: &str,
+        args: Value,
+    ) -> Result<Value, ApiError> {
+        let diagram_id = diagram_id.trim();
+        if diagram_id.is_empty() {
+            return Err(ApiError::bad_request("Не указан идентификатор процесса"));
+        }
+        let elements = args
+            .get("elements")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::bad_request("Поле elements должно быть массивом"))?;
+        let flows = args
+            .get("flows")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::bad_request("Поле flows должно быть массивом"))?;
+
+        struct RestoreElement {
+            id: String,
+            element_type: String,
+            name: String,
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+            parent_id: Option<String>,
+            properties: String,
+        }
+        struct RestoreFlow {
+            id: String,
+            source_id: String,
+            target_id: String,
+            flow_type: String,
+            condition_expression: Option<String>,
+            waypoints: String,
+        }
+
+        let required_text =
+            |item: &Value, key: &str, index: usize, entity: &str| -> Result<String, ApiError> {
+                item.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        ApiError::bad_request(format!(
+                            "{} #{}: не указано поле {}",
+                            entity,
+                            index + 1,
+                            key
+                        ))
+                    })
+            };
+        let required_number =
+            |item: &Value, key: &str, index: usize, entity: &str| -> Result<f64, ApiError> {
+                item.get(key).and_then(Value::as_f64).ok_or_else(|| {
+                    ApiError::bad_request(format!(
+                        "{} #{}: поле {} должно быть числом",
+                        entity,
+                        index + 1,
+                        key
+                    ))
+                })
+            };
+
+        let mut element_ids: HashSet<String> = HashSet::new();
+        let mut parsed_elements = Vec::with_capacity(elements.len());
+        for (index, item) in elements.iter().enumerate() {
+            let id = required_text(item, "id", index, "Элемент")?;
+            if !element_ids.insert(id.clone()) {
+                return Err(ApiError::bad_request(format!(
+                    "Элемент #{}: повторяющийся id {}",
+                    index + 1,
+                    id
+                )));
+            }
+            let element_type = required_text(item, "elementType", index, "Элемент")?;
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let x = required_number(item, "x", index, "Элемент")?;
+            let y = required_number(item, "y", index, "Элемент")?;
+            let width = required_number(item, "width", index, "Элемент")?;
+            let height = required_number(item, "height", index, "Элемент")?;
+            if width <= 0.0 || height <= 0.0 {
+                return Err(ApiError::bad_request(format!(
+                    "Элемент «{}»: ширина и высота должны быть больше нуля",
+                    name
+                )));
+            }
+            let parent_id = item
+                .get("parentId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let properties = item.get("properties").cloned().unwrap_or_else(|| json!({}));
+            if !properties.is_object() {
+                return Err(ApiError::bad_request(format!(
+                    "Элемент «{}»: properties должен быть объектом",
+                    name
+                )));
+            }
+            parsed_elements.push(RestoreElement {
+                id,
+                element_type,
+                name,
+                x,
+                y,
+                width,
+                height,
+                parent_id,
+                properties: properties.to_string(),
+            });
+        }
+
+        let mut flow_ids: HashSet<String> = HashSet::new();
+        let mut parsed_flows = Vec::with_capacity(flows.len());
+        for (index, item) in flows.iter().enumerate() {
+            let id = required_text(item, "id", index, "Поток")?;
+            if !flow_ids.insert(id.clone()) {
+                return Err(ApiError::bad_request(format!(
+                    "Поток #{}: повторяющийся id {}",
+                    index + 1,
+                    id
+                )));
+            }
+            let source_id = required_text(item, "sourceId", index, "Поток")?;
+            let target_id = required_text(item, "targetId", index, "Поток")?;
+            if !element_ids.contains(&source_id) || !element_ids.contains(&target_id) {
+                return Err(ApiError::bad_request(format!(
+                    "Поток #{} ссылается на отсутствующий элемент",
+                    index + 1
+                )));
+            }
+            let flow_type = item
+                .get("flowType")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("sequenceFlow")
+                .to_string();
+            let condition_expression = item
+                .get("conditionExpression")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let waypoints = item
+                .get("waypoints")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            parsed_flows.push(RestoreFlow {
+                id,
+                source_id,
+                target_id,
+                flow_type,
+                condition_expression,
+                waypoints: json!(waypoints).to_string(),
+            });
+        }
+
+        let mut conn = state
+            .db
+            .lock()
+            .map_err(|_| ApiError::internal("Не удалось получить доступ к базе данных"))?;
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT id FROM diagrams WHERE id = ?1",
+                params![diagram_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(ApiError::not_found(format!(
+                "Процесс {} не найден",
+                diagram_id
+            )));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM flows WHERE diagram_id = ?1",
+            params![diagram_id],
+        )?;
+        tx.execute(
+            "DELETE FROM elements WHERE diagram_id = ?1",
+            params![diagram_id],
+        )?;
+        for element in &parsed_elements {
+            tx.execute(
+                "INSERT INTO elements
+                    (id, diagram_id, element_type, name, x, y, width, height, parent_id, properties, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    element.id,
+                    diagram_id,
+                    element.element_type,
+                    element.name,
+                    element.x,
+                    element.y,
+                    element.width,
+                    element.height,
+                    element.parent_id,
+                    element.properties,
+                    now
+                ],
+            )?;
+        }
+        for flow in &parsed_flows {
+            tx.execute(
+                "INSERT INTO flows
+                    (id, diagram_id, source_id, target_id, flow_type, condition_expression, waypoints)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    flow.id,
+                    diagram_id,
+                    flow.source_id,
+                    flow.target_id,
+                    flow.flow_type,
+                    flow.condition_expression,
+                    flow.waypoints
+                ],
+            )?;
+        }
+        tx.execute(
+            "UPDATE diagrams SET updated_at = ?1 WHERE id = ?2",
+            params![now, diagram_id],
+        )?;
+        tx.commit()?;
+
+        info!(
+            "registry.restore_content: diagramId={} elements={} flows={}",
+            diagram_id,
+            parsed_elements.len(),
+            parsed_flows.len()
+        );
+        Ok(json!({
+            "success": true,
+            "diagramId": diagram_id,
+            "elementCount": parsed_elements.len(),
+            "flowCount": parsed_flows.len(),
+            "message": "Содержимое процесса восстановлено",
+        }))
+    }
 }

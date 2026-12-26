@@ -48,4 +48,5 @@ updated: 2026-12-26
 
 - `knowledge/09-tireless-analyst.md` — статья базы знаний об инициативе.
 - `skills/interview-first/SKILL.md` — обязательный сбор информации и допущений до моделирования.
+- `skills/fsa-analyst/SKILL.md` — функционально-стоимостной анализ (ФСА) и оценка стоимости/ценности вариантов; статьи `knowledge/fsa_1_concept.md`, `knowledge/fsa_2_methodology.md`, `knowledge/fsa_3_tools.md`.
 - BPM CBOK: глава 5 (анализ процессов и потери), глава 6 (18 принципов проектирования), глава 7 (измерение эффективности: 4 оси, BSC, KPI).

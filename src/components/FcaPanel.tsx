@@ -65,6 +65,31 @@ const WARNING_LABELS: Record<string, string> = {
   depth_limit: 'Превышена глубина вызовов',
 };
 
+const FUNCTIONAL_TYPE_LABELS: Record<string, string> = {
+  main: 'Главная',
+  auxiliary: 'Вспомогательная',
+  excessive: 'Избыточная',
+  missing: 'Недостающая',
+};
+
+const DIAGNOSIS_LABELS: Record<string, string> = {
+  overpriced: 'Переоценена по стоимости',
+  underfunded: 'Недофинансирована',
+  balanced: 'Баланс',
+  excessive: 'Избыточная',
+  missing: 'Недостающая',
+  insufficient_data: 'Нужна оценка значимости',
+};
+
+const DIAGNOSIS_TAG: Record<string, string> = {
+  overpriced: 'tag-danger',
+  underfunded: 'tag-indigo',
+  balanced: 'tag-success',
+  excessive: 'tag-danger',
+  missing: 'tag-neutral',
+  insufficient_data: 'tag-neutral',
+};
+
 export default function FcaPanel({
   currentDiagramId,
   refreshKey,
@@ -428,6 +453,143 @@ export default function FcaPanel({
                 </div>
               </section>
 
+              {report.functional && (
+                <section className="fca-panel fca-functional">
+                  <div className="fca-panel-head">
+                    <div className="fca-panel-title">
+                      <CalculatorIcon size={16} />
+                      Функциональный анализ ФСА{' '}
+                      <span className="count-badge">
+                        {report.functional.problemZoneCount}
+                      </span>
+                    </div>
+                    <div className="fca-panel-hint">
+                      Ценность = Функция / Стоимость · Ci — доля затрат, Fi — доля значимости,
+                      коэффициент = Ci − Fi (порог ±5 п.п.)
+                    </div>
+                  </div>
+                  <div className="fca-functional-summary">
+                    <span className="tag tag-indigo">
+                      Функций: {report.functional.functionCount}
+                    </span>
+                    <span className="tag tag-success">
+                      Формул «глагол + существительное»: {report.functional.explicitFormulaCount}/
+                      {report.functional.functionCount}
+                    </span>
+                    <span className="tag tag-neutral">
+                      Значимость оценена: {report.functional.significanceAssessedCount}/
+                      {report.functional.functionCount}
+                    </span>
+                    <span className="tag tag-danger">
+                      Переоценено: {report.functional.overpricedCount}
+                    </span>
+                    <span className="tag tag-neutral">
+                      Недофинансировано: {report.functional.underfundedCount}
+                    </span>
+                    <span className="tag tag-neutral">
+                      Избыточных: {report.functional.excessiveCount}
+                    </span>
+                    {report.functional.missingFunctionCount > 0 && (
+                      <span className="tag tag-neutral">
+                        Недостающих: {report.functional.missingFunctionCount}
+                      </span>
+                    )}
+                    {report.functional.insufficientDataCount > 0 && (
+                      <span className="tag tag-neutral">
+                        Без оценки значимости: {report.functional.insufficientDataCount}
+                      </span>
+                    )}
+                  </div>
+
+                  {report.functional.problemZones.length > 0 ? (
+                    <div className="fca-table-wrap">
+                      <table className="fca-table">
+                        <thead>
+                          <tr>
+                            <th>Функция</th>
+                            <th>Тип</th>
+                            <th className="num">Значимость</th>
+                            <th className="num">Ci, %</th>
+                            <th className="num">Fi, %</th>
+                            <th className="num">Ci − Fi, п.п.</th>
+                            <th>Диагноз</th>
+                            <th>Рекомендация</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {report.functional.problemZones.map((zone) => (
+                            <tr key={`${zone.elementId}-${zone.diagnosis}`}>
+                              <td>
+                                <span className="fca-cell-strong">{zone.functionFormula}</span>
+                                {zone.functionFormula !== zone.name && (
+                                  <span className="fca-cell-sub">шаг: {zone.name}</span>
+                                )}
+                              </td>
+                              <td>
+                                {FUNCTIONAL_TYPE_LABELS[zone.functionalType] ??
+                                  zone.functionalType}
+                              </td>
+                              <td className="num">
+                                {zone.significance !== null
+                                  ? formatNumber(zone.significance, 0)
+                                  : '—'}
+                              </td>
+                              <td className="num">{formatPercent(zone.costShare)}</td>
+                              <td className="num">
+                                {zone.significanceShare !== null
+                                  ? formatPercent(zone.significanceShare)
+                                  : '—'}
+                              </td>
+                              <td className="num">
+                                {zone.coefficientPercent !== null
+                                  ? `${zone.coefficientPercent > 0 ? '+' : ''}${formatNumber(
+                                      zone.coefficientPercent,
+                                      1
+                                    )}`
+                                  : '—'}
+                              </td>
+                              <td>
+                                <span
+                                  className={`tag ${
+                                    DIAGNOSIS_TAG[zone.diagnosis] ?? 'tag-neutral'
+                                  }`}
+                                >
+                                  {DIAGNOSIS_LABELS[zone.diagnosis] ?? zone.diagnosis}
+                                </span>
+                              </td>
+                              <td>{zone.recommendation}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="fca-footnote">
+                      <AlertTriangleIcon size={15} />
+                      <span>
+                        {report.functional.functionCount === 0
+                          ? 'В расчёте нет задач-носителей функций.'
+                          : 'Проблемных зон не выявлено: все оценённые функции сбалансированы (|Ci − Fi| ≤ 5 п.п.).'}
+                      </span>
+                    </div>
+                  )}
+
+                  {report.functional.missingFormulaCount > 0 && (
+                    <div className="fca-footnote">
+                      <AlertTriangleIcon size={15} />
+                      <span>
+                        Без формулы «глагол + существительное»:{' '}
+                        {report.functional.missingFormulaTasks
+                          .map((item) => `«${item.name}»`)
+                          .join(', ')}
+                        . Укажите свойство functionFormula в инспекторе задачи или через
+                        process.update_element.
+                      </span>
+                    </div>
+                  )}
+                </section>
+              )}
+
               {hasWarnings && (
                 <section className="fca-panel fca-warnings">
                   <div className="fca-panel-head">
@@ -627,6 +789,22 @@ export default function FcaPanel({
                             <tr key={`${task.diagramId}-${task.elementId}`}>
                               <td>
                                 <span className="fca-cell-strong">{task.name}</span>
+                                {task.functionFormula && task.functionFormula !== task.name && (
+                                  <span className="fca-cell-sub">
+                                    функция: {task.functionFormula}
+                                  </span>
+                                )}
+                                {task.diagnosis && task.diagnosis !== 'balanced' && (
+                                  <span className="fca-cell-warn">
+                                    {DIAGNOSIS_LABELS[task.diagnosis] ?? task.diagnosis}
+                                    {task.coefficientPercent !== undefined &&
+                                    task.coefficientPercent !== null
+                                      ? ` · Ci − Fi: ${
+                                          task.coefficientPercent > 0 ? '+' : ''
+                                        }${formatNumber(task.coefficientPercent, 1)} п.п.`
+                                      : ''}
+                                  </span>
+                                )}
                                 {task.warnings.length > 0 && (
                                   <span className="fca-cell-warn">
                                     {task.warnings

@@ -1,9 +1,11 @@
+use crate::handlers::fca::FcaHandlers;
 use crate::handlers::idef0::Idef0Handlers;
 use crate::handlers::kb::KnowledgeHandlers;
+use crate::handlers::org::OrgHandlers;
 use crate::handlers::process::ProcessHandlers;
 use crate::handlers::settings::SettingsHandlers;
 use crate::handlers::templates::TemplatesHandlers;
-use crate::handlers::AppState;
+use crate::handlers::{ApiError, AppState};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tracing::{debug, info};
@@ -11,6 +13,33 @@ use tracing::{debug, info};
 const PROTOCOL_VERSION: &str = "2025-03-26";
 const SERVER_NAME: &str = "bpm-ai-studio";
 const SERVER_VERSION: &str = "0.1.0";
+
+/// Преобразует ошибку UI-API (`ApiError`) в JSON-RPC/MCP-ошибку инструмента.
+fn api_result_to_mcp(result: Result<Value, ApiError>) -> Result<Value, Value> {
+    result.map_err(|error| {
+        let code = if error.status.is_client_error() {
+            -32602
+        } else {
+            -32603
+        };
+        json!({ "code": code, "message": error.message })
+    })
+}
+
+/// Извлекает строковый идентификатор из аргументов MCP-инструмента.
+fn take_id(mut args: Value, key: &str) -> Result<(String, Value), Value> {
+    let value = args
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| json!({ "code": -32602, "message": format!("Missing '{}'", key) }))?;
+    if let Some(object) = args.as_object_mut() {
+        object.remove(key);
+    }
+    Ok((value, args))
+}
 
 /// MCP инструменты, доступные агентам
 fn mcp_tools() -> Vec<ToolDefinition> {
@@ -268,6 +297,123 @@ fn mcp_tools() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "org.get_structure",
+            description: "Возвращает оргструктуру: подразделения и должности со ставками, нормами часов и штатом (для ФСА).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        ToolDefinition {
+            name: "org.create_unit",
+            description: "Создаёт подразделение в оргструктуре.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Название подразделения" },
+                    "parentId": { "type": "string", "description": "ID родительского подразделения (опционально)" },
+                    "description": { "type": "string", "description": "Описание подразделения" }
+                },
+                "required": ["name"]
+            }),
+        },
+        ToolDefinition {
+            name: "org.update_unit",
+            description: "Изменяет подразделение оргструктуры: название, родителя или описание.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "ID подразделения" },
+                    "name": { "type": "string", "description": "Новое название" },
+                    "parentId": { "type": ["string", "null"], "description": "ID родительского подразделения (null — корневое)" },
+                    "description": { "type": ["string", "null"], "description": "Описание" }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolDefinition {
+            name: "org.delete_unit",
+            description: "Удаляет пустое подразделение (без дочерних подразделений и должностей).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "ID подразделения" }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolDefinition {
+            name: "org.create_position",
+            description: "Создаёт должность со ставкой (₽/час), нормой часов и штатом для расчёта ФСА.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "unitId": { "type": "string", "description": "ID подразделения" },
+                    "name": { "type": "string", "description": "Название должности" },
+                    "roleCode": { "type": "string", "description": "Код роли для сопоставления с properties.role задачи" },
+                    "ratePerHour": { "type": "number", "description": "Ставка затрат, ₽/час" },
+                    "monthlyHours": { "type": "number", "description": "Норма часов в месяц (по умолчанию 160)" },
+                    "headcount": { "type": "integer", "description": "Штатных единиц (по умолчанию 1)" },
+                    "description": { "type": "string", "description": "Описание должности" }
+                },
+                "required": ["unitId", "name", "ratePerHour"]
+            }),
+        },
+        ToolDefinition {
+            name: "org.update_position",
+            description: "Изменяет должность оргструктуры: подразделение, название, код роли, ставку, норму часов, штат, описание.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "ID должности" },
+                    "unitId": { "type": "string", "description": "ID подразделения" },
+                    "name": { "type": "string", "description": "Название должности" },
+                    "roleCode": { "type": ["string", "null"], "description": "Код роли" },
+                    "ratePerHour": { "type": "number", "description": "Ставка затрат, ₽/час" },
+                    "monthlyHours": { "type": "number", "description": "Норма часов в месяц" },
+                    "headcount": { "type": "integer", "description": "Штатных единиц" },
+                    "description": { "type": ["string", "null"], "description": "Описание" }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolDefinition {
+            name: "org.delete_position",
+            description: "Удаляет должность и очищает её назначения (assigneePositionId) у задач.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "ID должности" }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolDefinition {
+            name: "fca.set_params",
+            description: "Сохраняет параметры ФСА процесса: частоту запусков в месяц и признак свёртки дочерних процессов.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string", "description": "ID диаграммы (процесса)" },
+                    "frequencyMonth": { "type": "number", "description": "Частота запусков в месяц (> 0)" },
+                    "includeChildren": { "type": "boolean", "description": "Учитывать затраты дочерних процессов (calledDiagramId)" }
+                },
+                "required": ["diagramId"]
+            }),
+        },
+        ToolDefinition {
+            name: "fca.report",
+            description: "Функционально-стоимостной анализ (ФСА/ABC, BPM CBOK гл. 7): стоимость и трудоёмкость по задачам, должностям, подразделениям и типам ценности, функциональная модель (functionFormula, functionalType, significance), доли Ci/Fi, коэффициент Ci−Fi, проблемные зоны и рекомендации.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "diagramId": { "type": "string", "description": "ID диаграммы (процесса)" }
+                },
+                "required": ["diagramId"]
+            }),
+        },
+        ToolDefinition {
             name: "system.settings.get",
             description: "Чтение настроек приложения (порт MCP, язык, директория скилов и т.д.).",
             input_schema: json!({
@@ -417,6 +563,45 @@ impl McpServer {
             "idef0.link_to_bpmn" => Idef0Handlers::link_to_bpmn(&self.state, arguments).await,
             "templates.list" => TemplatesHandlers::list(&self.state, arguments).await,
             "templates.apply" => TemplatesHandlers::apply(&self.state, arguments).await,
+            "org.get_structure" => api_result_to_mcp(OrgHandlers::list(&self.state)),
+            "org.create_unit" => {
+                api_result_to_mcp(OrgHandlers::create_unit(&self.state, arguments))
+            }
+            "org.update_unit" => match take_id(arguments, "id") {
+                Ok((id, payload)) => {
+                    api_result_to_mcp(OrgHandlers::update_unit(&self.state, &id, payload))
+                }
+                Err(error) => Err(error),
+            },
+            "org.delete_unit" => match take_id(arguments, "id") {
+                Ok((id, _)) => api_result_to_mcp(OrgHandlers::delete_unit(&self.state, &id)),
+                Err(error) => Err(error),
+            },
+            "org.create_position" => {
+                api_result_to_mcp(OrgHandlers::create_position(&self.state, arguments))
+            }
+            "org.update_position" => match take_id(arguments, "id") {
+                Ok((id, payload)) => {
+                    api_result_to_mcp(OrgHandlers::update_position(&self.state, &id, payload))
+                }
+                Err(error) => Err(error),
+            },
+            "org.delete_position" => match take_id(arguments, "id") {
+                Ok((id, _)) => api_result_to_mcp(OrgHandlers::delete_position(&self.state, &id)),
+                Err(error) => Err(error),
+            },
+            "fca.set_params" => match take_id(arguments, "diagramId") {
+                Ok((diagram_id, payload)) => {
+                    api_result_to_mcp(FcaHandlers::set_params(&self.state, &diagram_id, payload))
+                }
+                Err(error) => Err(error),
+            },
+            "fca.report" => match take_id(arguments, "diagramId") {
+                Ok((diagram_id, _)) => {
+                    api_result_to_mcp(FcaHandlers::report(&self.state, &diagram_id))
+                }
+                Err(error) => Err(error),
+            },
             "system.settings.get" => SettingsHandlers::get(&self.state, arguments).await,
             "system.settings.set" => SettingsHandlers::set(&self.state, arguments).await,
             "system.status" => Ok(self.handle_system_status()),

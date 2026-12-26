@@ -39,8 +39,10 @@ import {
   LightbulbIcon,
   LogoIcon,
   PlusIcon,
+  RedoIcon,
   SitemapIcon,
   SparklesIcon,
+  UndoIcon,
   UploadIcon,
   XIcon,
 } from './components/icons';
@@ -52,6 +54,25 @@ interface PendingConnect {
   sourceId: string;
   targetId: string;
 }
+
+interface DiagramSnapshot {
+  elements: DiagramElement[];
+  flows: DiagramFlow[];
+}
+
+interface HistoryEntry {
+  label: string;
+  snapshot: DiagramSnapshot;
+}
+
+interface HistoryState {
+  undoCount: number;
+  redoCount: number;
+  undoLabel: string;
+  redoLabel: string;
+}
+
+const HISTORY_LIMIT = 10;
 
 interface CallResult {
   ok: boolean;
@@ -274,6 +295,7 @@ export default function App() {
     elements,
     flows,
     setDiagram,
+    setContent,
     addElement,
     updateElement,
     deleteElement,
@@ -282,6 +304,20 @@ export default function App() {
   } = useDiagramStore();
 
   const isBusy = busyCount > 0;
+
+  const undoStackRef = useRef<HistoryEntry[]>([]);
+  const redoStackRef = useRef<HistoryEntry[]>([]);
+  const historyBusyRef = useRef(false);
+  const [historyState, setHistoryState] = useState<HistoryState>({
+    undoCount: 0,
+    redoCount: 0,
+    undoLabel: '',
+    redoLabel: '',
+  });
+  const elementsRef = useRef(elements);
+  elementsRef.current = elements;
+  const flowsRef = useRef(flows);
+  flowsRef.current = flows;
 
   /* ---------------------------- Уведомления ------------------------------- */
 
@@ -327,6 +363,139 @@ export default function App() {
     [pushToast]
   );
 
+  /* ------------------------ История действий (Undo/Redo) -------------------- */
+
+  const captureSnapshot = useCallback(
+    (): DiagramSnapshot => ({
+      elements: elementsRef.current.map((element) => ({
+        ...element,
+        properties: { ...element.properties },
+      })),
+      flows: flowsRef.current.map((flow) => ({
+        ...flow,
+        waypoints: flow.waypoints ? flow.waypoints.map((point) => ({ ...point })) : undefined,
+      })),
+    }),
+    []
+  );
+
+  const cloneSnapshot = useCallback(
+    (snapshot: DiagramSnapshot): DiagramSnapshot => ({
+      elements: snapshot.elements.map((element) => ({
+        ...element,
+        properties: { ...element.properties },
+      })),
+      flows: snapshot.flows.map((flow) => ({
+        ...flow,
+        waypoints: flow.waypoints ? flow.waypoints.map((point) => ({ ...point })) : undefined,
+      })),
+    }),
+    []
+  );
+
+  const syncHistoryState = useCallback(() => {
+    setHistoryState({
+      undoCount: undoStackRef.current.length,
+      redoCount: redoStackRef.current.length,
+      undoLabel: undoStackRef.current[undoStackRef.current.length - 1]?.label ?? '',
+      redoLabel: redoStackRef.current[redoStackRef.current.length - 1]?.label ?? '',
+    });
+  }, []);
+
+  const resetHistory = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    syncHistoryState();
+  }, [syncHistoryState]);
+
+  const pushHistory = useCallback(
+    (label: string, snapshot: DiagramSnapshot) => {
+      undoStackRef.current = [...undoStackRef.current, { label, snapshot }].slice(-HISTORY_LIMIT);
+      redoStackRef.current = [];
+      syncHistoryState();
+    },
+    [syncHistoryState]
+  );
+
+  const applySnapshot = useCallback(
+    async (snapshot: DiagramSnapshot, rollback: DiagramSnapshot): Promise<boolean> => {
+      if (!diagramId) return false;
+      const copy = cloneSnapshot(snapshot);
+      setContent(copy.elements, copy.flows);
+      setSelectedElementIds([]);
+      setSelectedFlowId(null);
+      setConnectSourceId(null);
+      setPendingConnect(null);
+      setStale(true);
+      try {
+        await apiClient.restoreDiagramContent(diagramId, {
+          elements: snapshot.elements,
+          flows: snapshot.flows,
+        });
+        return true;
+      } catch (error) {
+        const back = cloneSnapshot(rollback);
+        setContent(back.elements, back.flows);
+        pushToast(
+          'error',
+          `Не удалось сохранить изменение на сервере: ${
+            error instanceof Error ? error.message : 'неизвестная ошибка'
+          }`,
+          'История действий'
+        );
+        return false;
+      }
+    },
+    [diagramId, cloneSnapshot, setContent, pushToast]
+  );
+
+  const handleUndo = useCallback(async () => {
+    if (!diagramId || historyBusyRef.current) return;
+    const entry = undoStackRef.current[undoStackRef.current.length - 1];
+    if (!entry) {
+      pushToast('info', 'Отменять нечего — история действий пуста', 'Ctrl+Z');
+      return;
+    }
+    historyBusyRef.current = true;
+    const current = captureSnapshot();
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current, { label: entry.label, snapshot: current }].slice(
+      -HISTORY_LIMIT
+    );
+    syncHistoryState();
+    const ok = await applySnapshot(entry.snapshot, current);
+    if (!ok) {
+      undoStackRef.current = [...undoStackRef.current, entry].slice(-HISTORY_LIMIT);
+      redoStackRef.current = redoStackRef.current.slice(0, -1);
+      syncHistoryState();
+    } else {
+      pushToast('info', `Отменено действие: ${entry.label}`, 'Ctrl+Z');
+    }
+    historyBusyRef.current = false;
+  }, [diagramId, captureSnapshot, syncHistoryState, applySnapshot, pushToast]);
+
+  const handleRedo = useCallback(async () => {
+    if (!diagramId || historyBusyRef.current) return;
+    const entry = redoStackRef.current[redoStackRef.current.length - 1];
+    if (!entry) return;
+    historyBusyRef.current = true;
+    const current = captureSnapshot();
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current, { label: entry.label, snapshot: current }].slice(
+      -HISTORY_LIMIT
+    );
+    syncHistoryState();
+    const ok = await applySnapshot(entry.snapshot, current);
+    if (!ok) {
+      redoStackRef.current = [...redoStackRef.current, entry].slice(-HISTORY_LIMIT);
+      undoStackRef.current = undoStackRef.current.slice(0, -1);
+      syncHistoryState();
+    } else {
+      pushToast('info', `Повторено действие: ${entry.label}`, 'Ctrl+Y');
+    }
+    historyBusyRef.current = false;
+  }, [diagramId, captureSnapshot, syncHistoryState, applySnapshot, pushToast]);
+
   /* ------------------------------ Загрузка -------------------------------- */
 
   const checkConnection = useCallback(async (): Promise<boolean> => {
@@ -364,9 +533,10 @@ export default function App() {
       setStale(false);
       setResultsOpen(false);
       setTool('select');
+      resetHistory();
       return true;
     },
-    [call, setDiagram]
+    [call, setDiagram, resetHistory]
   );
 
   // Справочники для инспектора (должности) и навигации по процессам.
@@ -403,9 +573,10 @@ export default function App() {
       setAnalysis(null);
       setResultsOpen(false);
       setStale(false);
+      resetHistory();
       pushToast('info', 'Текущий процесс был удалён из реестра');
     }
-  }, [refreshReferenceData, diagramId, clearDiagram, pushToast]);
+  }, [refreshReferenceData, diagramId, clearDiagram, resetHistory, pushToast]);
 
   const handleOpenProcess = useCallback(
     async (id: string) => {
@@ -561,15 +732,17 @@ export default function App() {
       setResultsOpen(false);
       setTool('select');
       setViewMode('canvas');
+      resetHistory();
       pushToast('success', `Процесс «${procName}» создан и сохранён локально`, 'Готово');
       void refreshReferenceData();
       return true;
     },
-    [call, seedStarterChain, setDiagram, pushToast, refreshReferenceData]
+    [call, seedStarterChain, setDiagram, resetHistory, pushToast, refreshReferenceData]
   );
 
   const handleSeedStarter = useCallback(async () => {
     if (!diagramId) return;
+    const snapshot = captureSnapshot();
     const seeded = await seedStarterChain(diagramId);
     if (seeded.elements.length === 0) return;
     for (const element of seeded.elements) addElement(element);
@@ -579,9 +752,10 @@ export default function App() {
     setSelectedFlowId(null);
     setTool('select');
     setStale(true);
+    pushHistory('Базовая цепочка', snapshot);
     requestAnimationFrame(() => canvasRef.current?.fitToContent());
     pushToast('success', 'Базовая цепочка «Начало → Задача → Конец» добавлена на холст');
-  }, [diagramId, seedStarterChain, addElement, addFlow, pushToast]);
+  }, [diagramId, captureSnapshot, seedStarterChain, addElement, addFlow, pushHistory, pushToast]);
 
   /* ------------------------------- Импорт XML ----------------------------- */
 
@@ -650,6 +824,7 @@ export default function App() {
   const handleAddElementAt = useCallback(
     async (type: string, x: number, y: number) => {
       if (!diagramId) return;
+      const snapshot = captureSnapshot();
       const meta = getElementMeta(type);
       const width = meta.width;
       const height = meta.height;
@@ -680,8 +855,9 @@ export default function App() {
       setConnectSourceId(null);
       setTool('select');
       setStale(true);
+      pushHistory('Добавление элемента', snapshot);
     },
-    [diagramId, call, addElement]
+    [diagramId, captureSnapshot, call, addElement, pushHistory]
   );
 
   const handlePaletteAdd = useCallback(
@@ -718,6 +894,7 @@ export default function App() {
       if (!diagramId) return;
       const previous = elements.find((element) => element.id === id);
       if (!previous) return;
+      const snapshot = captureSnapshot();
       updateElement(id, patch);
       setStale(true);
       const res = await call(
@@ -735,9 +912,11 @@ export default function App() {
           properties: previous.properties,
         });
         pushToast('error', res.error || 'Не удалось сохранить изменения');
+      } else {
+        pushHistory('Изменение элемента', snapshot);
       }
     },
-    [diagramId, elements, updateElement, call, pushToast]
+    [diagramId, elements, captureSnapshot, updateElement, call, pushHistory, pushToast]
   );
 
   const handleMoveElements = useCallback(
@@ -752,6 +931,7 @@ export default function App() {
         })
         .filter((move): move is NonNullable<typeof move> => move !== null);
       if (changed.length === 0) return;
+      const snapshot = captureSnapshot();
 
       for (const move of changed) updateElement(move.id, { x: move.x, y: move.y });
       setStale(true);
@@ -767,12 +947,19 @@ export default function App() {
       );
 
       let firstError: string | null = null;
+      let succeeded = 0;
       results.forEach((res, index) => {
-        if (res.ok) return;
+        if (res.ok) {
+          succeeded += 1;
+          return;
+        }
         const move = changed[index];
         updateElement(move.id, { x: move.previousX, y: move.previousY });
         if (!firstError) firstError = res.error || null;
       });
+      if (succeeded > 0) {
+        pushHistory(changed.length > 1 ? 'Перемещение группы' : 'Перемещение элемента', snapshot);
+      }
       if (firstError) {
         pushToast(
           'error',
@@ -782,7 +969,7 @@ export default function App() {
         );
       }
     },
-    [diagramId, elements, updateElement, call, pushToast]
+    [diagramId, elements, captureSnapshot, updateElement, call, pushHistory, pushToast]
   );
 
   const handleResizeElement = useCallback(
@@ -790,6 +977,7 @@ export default function App() {
       if (!diagramId) return;
       const previous = elements.find((element) => element.id === id);
       if (!previous) return;
+      const snapshot = captureSnapshot();
       updateElement(id, patch);
       setStale(true);
       const res = await call(
@@ -805,14 +993,17 @@ export default function App() {
           height: previous.height,
         });
         pushToast('error', res.error || 'Не удалось изменить размер элемента');
+      } else {
+        pushHistory('Изменение размера', snapshot);
       }
     },
-    [diagramId, elements, updateElement, call, pushToast]
+    [diagramId, elements, captureSnapshot, updateElement, call, pushHistory, pushToast]
   );
 
   const handleDuplicateElement = useCallback(
     async (element: DiagramElement) => {
       if (!diagramId) return;
+      const snapshot = captureSnapshot();
       const meta = getElementMeta(element.elementType);
       const x = Math.round(element.x + 28);
       const y = Math.round(element.y + 28);
@@ -832,14 +1023,16 @@ export default function App() {
       setSelectedFlowId(null);
       setTool('select');
       setStale(true);
+      pushHistory('Дублирование элемента', snapshot);
       pushToast('success', `Создана копия элемента «${baseName}»`);
     },
-    [diagramId, call, addElement, pushToast]
+    [diagramId, captureSnapshot, call, addElement, pushHistory, pushToast]
   );
 
   const handleDeleteElements = useCallback(
     async (targets: DiagramElement[]) => {
       if (!diagramId || targets.length === 0) return;
+      const snapshot = captureSnapshot();
       const results = await Promise.all(
         targets.map((element) =>
           call('process.delete_element', { diagramId, elementId: element.id })
@@ -866,6 +1059,10 @@ export default function App() {
           : current
       );
       setStale(true);
+      pushHistory(
+        deleted.length === 1 ? 'Удаление элемента' : `Удаление элементов (${deleted.length})`,
+        snapshot
+      );
 
       if (deleted.length === 1) {
         const element = deleted[0];
@@ -886,7 +1083,7 @@ export default function App() {
         );
       }
     },
-    [diagramId, flows, selectedFlowId, call, deleteElement, pushToast]
+    [diagramId, flows, selectedFlowId, captureSnapshot, call, deleteElement, pushHistory, pushToast]
   );
 
   const handleDeleteElement = useCallback(
@@ -935,6 +1132,7 @@ export default function App() {
         pushToast('warning', 'Такой поток уже существует — выберите другой тип или элементы');
         return false;
       }
+      const snapshot = captureSnapshot();
       const payload: Record<string, unknown> = { diagramId, sourceId, targetId, flowType };
       if (condition) payload.conditionExpression = condition;
       const res = await call('process.connect', payload);
@@ -956,10 +1154,11 @@ export default function App() {
       setPendingConnect(null);
       setTool('select');
       setStale(true);
+      pushHistory('Создание потока', snapshot);
       pushToast('success', condition ? `Поток создан с условием: ${condition}` : 'Поток создан');
       return true;
     },
-    [diagramId, pendingConnect, flows, call, addFlow, pushToast]
+    [diagramId, pendingConnect, flows, captureSnapshot, call, addFlow, pushHistory, pushToast]
   );
 
   /* ----------------------- Проверка и анализ CBOK ------------------------- */
@@ -1077,6 +1276,20 @@ export default function App() {
       }
       if (viewMode !== 'canvas') return;
 
+      const lowerKey = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        if (lowerKey === 'z' && !event.shiftKey) {
+          event.preventDefault();
+          void handleUndo();
+          return;
+        }
+        if (lowerKey === 'y' || (lowerKey === 'z' && event.shiftKey)) {
+          event.preventDefault();
+          void handleRedo();
+          return;
+        }
+      }
+
       if (event.key === 'Escape') {
         if (connectSourceId) {
           setConnectSourceId(null);
@@ -1141,6 +1354,8 @@ export default function App() {
     selectedFlowId,
     elements,
     handleDeleteElements,
+    handleUndo,
+    handleRedo,
     pushToast,
   ]);
 
@@ -1216,6 +1431,41 @@ export default function App() {
           >
             <LayersIcon size={15} />
             Шаблоны
+          </button>
+
+          <span className="header-divider" />
+
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              void handleUndo();
+            }}
+            disabled={!diagramId || historyState.undoCount === 0 || viewMode !== 'canvas'}
+            title={
+              historyState.undoCount > 0
+                ? `Отменить: ${historyState.undoLabel} (Ctrl+Z). В истории: ${historyState.undoCount}`
+                : 'Отменить действие (Ctrl+Z)'
+            }
+            aria-label="Отменить действие"
+          >
+            <UndoIcon size={16} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              void handleRedo();
+            }}
+            disabled={!diagramId || historyState.redoCount === 0 || viewMode !== 'canvas'}
+            title={
+              historyState.redoCount > 0
+                ? `Повторить: ${historyState.redoLabel} (Ctrl+Y)`
+                : 'Повторить действие (Ctrl+Y)'
+            }
+            aria-label="Повторить действие"
+          >
+            <RedoIcon size={16} />
           </button>
 
           <span className="header-divider" />

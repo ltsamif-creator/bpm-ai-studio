@@ -122,6 +122,10 @@ async fn main() {
             patch(api_rename_process).delete(api_delete_process),
         )
         .route("/api/processes/:id/children", post(api_add_child_process))
+        .route(
+            "/api/processes/:id/content",
+            put(api_restore_process_content),
+        )
         .route("/api/org", get(api_org_get))
         .route("/api/org/units", post(api_org_create_unit))
         .route(
@@ -1128,6 +1132,15 @@ async fn api_add_child_process(
 ) -> Result<Json<Value>, ApiError> {
     let payload = read_json_body(body).await?;
     RegistryHandlers::add_child(&state.app_state, &id, payload).map(Json)
+}
+
+async fn api_restore_process_content(
+    State(state): State<Arc<AppServerState>>,
+    Path(id): Path<String>,
+    body: axum::body::Body,
+) -> Result<Json<Value>, ApiError> {
+    let payload = read_json_body(body).await?;
+    RegistryHandlers::restore_content(&state.app_state, &id, payload).map(Json)
 }
 
 async fn api_org_get(State(state): State<Arc<AppServerState>>) -> Result<Json<Value>, ApiError> {

@@ -125,7 +125,56 @@ export interface FcaTask {
   costPerInstance: number;
   costMonth: number;
   automated: boolean;
+  functionFormula?: string;
+  functionFormulaProvided?: boolean;
+  functionalType?: 'main' | 'auxiliary' | 'excessive' | 'missing' | string;
+  functionalTypeSource?: string;
+  significance?: number | null;
+  costShare?: number;
+  significanceShare?: number | null;
+  coefficient?: number | null;
+  coefficientPercent?: number | null;
+  diagnosis?: string;
+  functionalRecommendation?: string;
   warnings: string[];
+}
+
+export interface FcaFunctionalZone {
+  elementId: string;
+  name: string;
+  functionFormula: string;
+  functionalType: string;
+  significance: number | null;
+  costPerInstance: number;
+  costMonth: number;
+  costShare: number;
+  significanceShare: number | null;
+  coefficient: number | null;
+  coefficientPercent: number | null;
+  diagnosis: string;
+  recommendation: string;
+}
+
+export interface FcaFunctional {
+  theory: string;
+  functionCount: number;
+  explicitFormulaCount: number;
+  missingFormulaCount: number;
+  missingFormulaTasks: Array<{ elementId: string; name: string }>;
+  significanceAssessedCount: number;
+  totalSignificance: number;
+  byType: Record<string, number>;
+  overpricedCount: number;
+  underfundedCount: number;
+  balancedCount: number;
+  insufficientDataCount: number;
+  excessiveCount: number;
+  missingFunctionCount: number;
+  excessiveCostPerInstance: number;
+  excessiveCostMonth: number;
+  problemZoneCount: number;
+  problemZones: FcaFunctionalZone[];
+  recommendations: string[];
 }
 
 export interface FcaByPosition {
@@ -193,6 +242,7 @@ export interface FcaReport {
   processName: string;
   params: FcaParams;
   summary: FcaSummary;
+  functional?: FcaFunctional;
   tasks: FcaTask[];
   byPosition: FcaByPosition[];
   byUnit: FcaByUnit[];
@@ -248,6 +298,21 @@ export const apiClient = {
       `/api/processes/${encodeURIComponent(parentDiagramId)}/children`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
+
+  restoreDiagramContent: (
+    diagramId: string,
+    payload: { elements: unknown[]; flows: unknown[] }
+  ) =>
+    apiRequest<{
+      success: boolean;
+      diagramId: string;
+      elementCount: number;
+      flowCount: number;
+      message: string;
+    }>(`/api/processes/${encodeURIComponent(diagramId)}/content`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
 
   fetchOrg: () => apiRequest<OrgResponse>('/api/org'),
 

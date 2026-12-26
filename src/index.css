@@ -4685,6 +4685,13 @@ button.status-tile:hover {
   border-top: 1px dashed var(--border);
 }
 
+.fca-functional-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .fca-warnings {
   border-color: var(--warning-border);
   background: var(--warning-soft);

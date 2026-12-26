@@ -10,6 +10,8 @@ use bpm_ai_studio::handlers::org::OrgHandlers;
 use bpm_ai_studio::handlers::process::ProcessHandlers;
 use bpm_ai_studio::handlers::registry::RegistryHandlers;
 use bpm_ai_studio::handlers::AppState;
+use bpm_ai_studio::mcp_server::McpServer;
+use std::sync::Arc;
 
 async fn make_state() -> AppState {
     let pool = db::init_pool(":memory:")
@@ -718,4 +720,505 @@ async fn legacy_elements_table_is_migrated_and_updates_work() {
     assert_eq!(element["name"], "Переименовано");
     assert_eq!(element["properties"]["role"], "manager");
     assert_eq!(element["properties"]["durationMin"], 15);
+}
+
+#[tokio::test]
+async fn restore_content_restores_snapshot_with_same_ids_and_validates_input() {
+    let state = make_state().await;
+    let diagram_id = create_process(&state, "Процесс с историей действий").await;
+    let start_id = add_task(&state, &diagram_id, "startEvent", "Начало", json!({})).await;
+    let task_id = add_task(
+        &state,
+        &diagram_id,
+        "userTask",
+        "Задача",
+        json!({ "role": "manager", "durationMin": 10 }),
+    )
+    .await;
+    let end_id = add_task(&state, &diagram_id, "endEvent", "Конец", json!({})).await;
+
+    let connected = ProcessHandlers::dispatch(
+        &state,
+        "process.connect",
+        json!({
+            "diagramId": diagram_id,
+            "sourceId": start_id,
+            "targetId": task_id,
+            "conditionExpression": "${ok == true}"
+        }),
+    )
+    .await;
+    let flow_id = connected["flowId"].as_str().expect("flowId").to_string();
+    ProcessHandlers::dispatch(
+        &state,
+        "process.connect",
+        json!({ "diagramId": diagram_id, "sourceId": task_id, "targetId": end_id }),
+    )
+    .await;
+
+    let snapshot = ProcessHandlers::dispatch(
+        &state,
+        "process.get_diagram",
+        json!({ "diagramId": diagram_id }),
+    )
+    .await;
+
+    // Имитируем действия пользователя: перемещение, изменение свойств и удаление элемента.
+    ProcessHandlers::dispatch(
+        &state,
+        "process.update_element",
+        json!({
+            "diagramId": diagram_id,
+            "elementId": task_id,
+            "patch": {
+                "x": 999.0,
+                "y": 888.0,
+                "name": "Изменено",
+                "properties": { "role": "other" }
+            }
+        }),
+    )
+    .await;
+    ProcessHandlers::dispatch(
+        &state,
+        "process.delete_element",
+        json!({ "diagramId": diagram_id, "elementId": end_id }),
+    )
+    .await;
+    let changed = ProcessHandlers::dispatch(
+        &state,
+        "process.get_diagram",
+        json!({ "diagramId": diagram_id }),
+    )
+    .await;
+    assert_eq!(changed["elements"].as_array().map(Vec::len), Some(2));
+    assert_eq!(changed["flows"].as_array().map(Vec::len), Some(1));
+
+    // Отмена: восстанавливаем снимок с исходными id, свойствами, геометрией и потоками.
+    let restored = RegistryHandlers::restore_content(
+        &state,
+        &diagram_id,
+        json!({ "elements": snapshot["elements"], "flows": snapshot["flows"] }),
+    )
+    .expect("restore snapshot");
+    assert_eq!(restored["success"], true);
+    assert_eq!(restored["elementCount"], 3);
+    assert_eq!(restored["flowCount"], 2);
+
+    let after = ProcessHandlers::dispatch(
+        &state,
+        "process.get_diagram",
+        json!({ "diagramId": diagram_id }),
+    )
+    .await;
+    let elements = after["elements"].as_array().expect("elements");
+    assert_eq!(elements.len(), 3);
+    let restored_task = elements
+        .iter()
+        .find(|item| item["id"] == task_id.as_str())
+        .expect("task keeps its id");
+    assert_eq!(restored_task["name"], "Задача");
+    assert_eq!(restored_task["x"].as_f64(), Some(100.0));
+    assert_eq!(restored_task["y"].as_f64(), Some(100.0));
+    assert_eq!(restored_task["properties"]["role"], "manager");
+    assert_eq!(restored_task["properties"]["durationMin"], 10);
+
+    let flows = after["flows"].as_array().expect("flows");
+    assert_eq!(flows.len(), 2);
+    let restored_flow = flows
+        .iter()
+        .find(|item| item["id"] == flow_id.as_str())
+        .expect("flow keeps its id");
+    assert_eq!(restored_flow["conditionExpression"], "${ok == true}");
+    assert!(flows
+        .iter()
+        .any(|flow| flow["sourceId"] == task_id.as_str() && flow["targetId"] == end_id.as_str()));
+
+    // Валидация входных данных: ошибки не должны повреждать текущую диаграмму.
+    let missing_elements =
+        RegistryHandlers::restore_content(&state, &diagram_id, json!({ "flows": [] }))
+            .expect_err("missing elements");
+    assert_eq!(missing_elements.status, StatusCode::BAD_REQUEST);
+    let missing_flows =
+        RegistryHandlers::restore_content(&state, &diagram_id, json!({ "elements": [] }))
+            .expect_err("missing flows");
+    assert_eq!(missing_flows.status, StatusCode::BAD_REQUEST);
+    let duplicate = RegistryHandlers::restore_content(
+        &state,
+        &diagram_id,
+        json!({
+            "elements": [
+                { "id": "e1", "elementType": "task", "name": "A", "x": 1, "y": 2, "width": 100, "height": 60 },
+                { "id": "e1", "elementType": "task", "name": "B", "x": 1, "y": 2, "width": 100, "height": 60 }
+            ],
+            "flows": []
+        }),
+    )
+    .expect_err("duplicate id");
+    assert_eq!(duplicate.status, StatusCode::BAD_REQUEST);
+    let bad_flow = RegistryHandlers::restore_content(
+        &state,
+        &diagram_id,
+        json!({
+            "elements": [
+                { "id": "e1", "elementType": "task", "name": "A", "x": 1, "y": 2, "width": 100, "height": 60 }
+            ],
+            "flows": [{ "id": "f1", "sourceId": "e1", "targetId": "missing" }]
+        }),
+    )
+    .expect_err("bad flow reference");
+    assert_eq!(bad_flow.status, StatusCode::BAD_REQUEST);
+    let bad_size = RegistryHandlers::restore_content(
+        &state,
+        &diagram_id,
+        json!({
+            "elements": [
+                { "id": "e1", "elementType": "task", "name": "A", "x": 1, "y": 2, "width": 0, "height": 60 }
+            ],
+            "flows": []
+        }),
+    )
+    .expect_err("zero width");
+    assert_eq!(bad_size.status, StatusCode::BAD_REQUEST);
+    let unknown = RegistryHandlers::restore_content(
+        &state,
+        "missing-diagram",
+        json!({ "elements": [], "flows": [] }),
+    )
+    .expect_err("unknown diagram");
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+
+    let intact = ProcessHandlers::dispatch(
+        &state,
+        "process.get_diagram",
+        json!({ "diagramId": diagram_id }),
+    )
+    .await;
+    assert_eq!(intact["elements"].as_array().map(Vec::len), Some(3));
+    assert_eq!(intact["flows"].as_array().map(Vec::len), Some(2));
+}
+
+async fn mcp_call(server: &McpServer, name: &str, arguments: Value) -> Value {
+    server
+        .handle_request(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        }))
+        .await
+}
+
+fn mcp_ok(response: Value) -> Value {
+    assert!(
+        response.get("error").is_none(),
+        "unexpected MCP error: {response}"
+    );
+    response
+        .get("result")
+        .cloned()
+        .unwrap_or_else(|| panic!("MCP response has no result: {response}"))
+}
+
+async fn mcp_add_task(
+    server: &McpServer,
+    diagram_id: &str,
+    name: &str,
+    properties: Value,
+) -> String {
+    let added = mcp_ok(
+        mcp_call(
+            server,
+            "process.add_element",
+            json!({
+                "diagramId": diagram_id,
+                "elementType": "userTask",
+                "name": name,
+                "x": 100,
+                "y": 100,
+                "properties": properties
+            }),
+        )
+        .await,
+    );
+    added["elementId"].as_str().expect("elementId").to_string()
+}
+
+#[tokio::test]
+async fn mcp_exposes_org_and_fca_tools_with_functional_analysis() {
+    let state = make_state().await;
+    let server = McpServer::new(Arc::new(state));
+
+    // 1. Реестр MCP-инструментов: 31 инструмент, включая org.* и fca.*
+    let list = server
+        .handle_request(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .await;
+    let tools = list["result"]["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 31, "expected 31 MCP tools");
+    let names: Vec<String> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+        .collect();
+    for expected in [
+        "org.get_structure",
+        "org.create_unit",
+        "org.update_unit",
+        "org.delete_unit",
+        "org.create_position",
+        "org.update_position",
+        "org.delete_position",
+        "fca.set_params",
+        "fca.report",
+    ] {
+        assert!(
+            names.contains(&expected.to_string()),
+            "missing tool {expected}"
+        );
+    }
+
+    // 2. Оргструктура через MCP
+    let empty_org = mcp_ok(mcp_call(&server, "org.get_structure", json!({})).await);
+    assert_eq!(empty_org["unitCount"], 0);
+    assert_eq!(empty_org["positionCount"], 0);
+
+    let root = mcp_ok(
+        mcp_call(
+            &server,
+            "org.create_unit",
+            json!({ "name": "Отдел продаж" }),
+        )
+        .await,
+    );
+    let unit_id = root["unit"]["id"].as_str().expect("unit id").to_string();
+    let child = mcp_ok(
+        mcp_call(
+            &server,
+            "org.create_unit",
+            json!({ "name": "Группа оформления", "parentId": unit_id }),
+        )
+        .await,
+    );
+    let child_id = child["unit"]["id"].as_str().expect("child id").to_string();
+    let renamed = mcp_ok(
+        mcp_call(
+            &server,
+            "org.update_unit",
+            json!({ "id": child_id, "name": "Группа заказов" }),
+        )
+        .await,
+    );
+    assert_eq!(renamed["unit"]["name"], "Группа заказов");
+    let deleted_unit =
+        mcp_ok(mcp_call(&server, "org.delete_unit", json!({ "id": child_id })).await);
+    assert_eq!(deleted_unit["success"], true);
+
+    let position = mcp_ok(
+        mcp_call(
+            &server,
+            "org.create_position",
+            json!({
+                "unitId": unit_id,
+                "name": "Менеджер по продажам",
+                "roleCode": "manager",
+                "ratePerHour": 600,
+                "monthlyHours": 160,
+                "headcount": 2
+            }),
+        )
+        .await,
+    );
+    let position_id = position["position"]["id"]
+        .as_str()
+        .expect("position id")
+        .to_string();
+    let updated_position = mcp_ok(
+        mcp_call(
+            &server,
+            "org.update_position",
+            json!({ "id": position_id, "ratePerHour": 600, "roleCode": "sales_manager" }),
+        )
+        .await,
+    );
+    assert_eq!(updated_position["position"]["roleCode"], "sales_manager");
+
+    // 3. Процесс с функциями ФСА: значимость, тип функции, стоимость
+    let created =
+        mcp_ok(mcp_call(&server, "process.create", json!({ "name": "ФСА процесс" })).await);
+    let diagram_id = created["diagramId"]
+        .as_str()
+        .expect("diagramId")
+        .to_string();
+    let va_id = mcp_add_task(
+        &server,
+        &diagram_id,
+        "Оформить заказ",
+        json!({
+            "role": "sales_manager",
+            "assigneePositionId": position_id,
+            "durationMin": 60,
+            "valueType": "VA",
+            "functionFormula": "Оформляет заказ",
+            "functionalType": "main",
+            "significance": 9
+        }),
+    )
+    .await;
+    let nva_id = mcp_add_task(
+        &server,
+        &diagram_id,
+        "Согласовать заказ",
+        json!({
+            "role": "sales_manager",
+            "assigneePositionId": position_id,
+            "durationMin": 30,
+            "valueType": "NVA",
+            "functionFormula": "Согласует заказ",
+            "functionalType": "auxiliary",
+            "significance": 3
+        }),
+    )
+    .await;
+    assert_ne!(va_id, nva_id);
+
+    // 4. Параметры и отчёт ФСА через MCP
+    let params = mcp_ok(
+        mcp_call(
+            &server,
+            "fca.set_params",
+            json!({ "diagramId": diagram_id, "frequencyMonth": 10, "includeChildren": true }),
+        )
+        .await,
+    );
+    assert_eq!(params["params"]["frequencyMonth"], 10.0);
+
+    let report = mcp_ok(mcp_call(&server, "fca.report", json!({ "diagramId": diagram_id })).await);
+    assert_eq!(report["summary"]["laborCostPerInstance"], 900.0);
+    assert_eq!(report["summary"]["laborCostMonth"], 9000.0);
+    assert_eq!(report["summary"]["taskCount"], 2);
+
+    let functional = &report["functional"];
+    assert_eq!(functional["functionCount"], 2);
+    assert_eq!(functional["explicitFormulaCount"], 2);
+    assert_eq!(functional["missingFormulaCount"], 0);
+    assert_eq!(functional["significanceAssessedCount"], 2);
+    assert_eq!(functional["byType"]["main"], 1);
+    assert_eq!(functional["byType"]["auxiliary"], 1);
+    assert_eq!(functional["problemZoneCount"], 2);
+    assert_eq!(functional["overpricedCount"], 1);
+    assert_eq!(functional["underfundedCount"], 1);
+    assert!(functional["recommendations"]
+        .as_array()
+        .is_some_and(|items| items.len() >= 2));
+
+    let tasks = report["tasks"].as_array().expect("tasks");
+    let va = tasks
+        .iter()
+        .find(|task| task["elementId"] == va_id.as_str())
+        .expect("VA task");
+    assert_eq!(va["functionFormula"], "Оформляет заказ");
+    assert_eq!(va["functionalType"], "main");
+    assert_eq!(va["functionalTypeSource"], "explicit");
+    assert_eq!(va["significance"], 9.0);
+    assert_eq!(va["costPerInstance"], 600.0);
+    assert_eq!(va["costShare"], 0.6667);
+    assert_eq!(va["significanceShare"], 0.75);
+    assert_eq!(va["coefficient"], -0.0833);
+    assert_eq!(va["coefficientPercent"], -8.33);
+    assert_eq!(va["diagnosis"], "underfunded");
+
+    let nva = tasks
+        .iter()
+        .find(|task| task["elementId"] == nva_id.as_str())
+        .expect("NVA task");
+    assert_eq!(nva["costPerInstance"], 300.0);
+    assert_eq!(nva["costShare"], 0.3333);
+    assert_eq!(nva["significanceShare"], 0.25);
+    assert_eq!(nva["coefficient"], 0.0833);
+    assert_eq!(nva["diagnosis"], "overpriced");
+    assert!(nva["functionalRecommendation"]
+        .as_str()
+        .is_some_and(|text| text.contains("снизить затраты")));
+
+    let zones = functional["problemZones"]
+        .as_array()
+        .expect("problem zones");
+    assert!(zones.iter().any(|zone| zone["diagnosis"] == "underfunded"));
+    assert!(zones.iter().any(|zone| zone["diagnosis"] == "overpriced"));
+
+    // Без significance задача получает insufficient_data (агент должен задать вопрос о значимости)
+    let unassessed_id = mcp_add_task(
+        &server,
+        &diagram_id,
+        "Проверить документы",
+        json!({
+            "role": "sales_manager",
+            "assigneePositionId": position_id,
+            "durationMin": 6,
+            "valueType": "BVA"
+        }),
+    )
+    .await;
+    assert!(!unassessed_id.is_empty());
+    let report2 = mcp_ok(mcp_call(&server, "fca.report", json!({ "diagramId": diagram_id })).await);
+    let unassessed = report2["tasks"]
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .find(|task| task["elementId"] == unassessed_id.as_str())
+        .expect("unassessed task");
+    assert_eq!(unassessed["functionalType"], "auxiliary");
+    assert_eq!(
+        unassessed["functionalTypeSource"],
+        "derived_from_value_type"
+    );
+    assert_eq!(unassessed["diagnosis"], "insufficient_data");
+    assert_eq!(report2["functional"]["missingFormulaCount"], 1);
+    assert_eq!(report2["functional"]["insufficientDataCount"], 1);
+
+    // 5. Ошибки через MCP (JSON-RPC error)
+    let missing_id = mcp_call(&server, "fca.report", json!({})).await;
+    assert!(
+        missing_id.get("error").is_some(),
+        "missing diagramId must fail"
+    );
+    let bad_frequency = mcp_call(
+        &server,
+        "fca.set_params",
+        json!({ "diagramId": diagram_id, "frequencyMonth": 0 }),
+    )
+    .await;
+    assert!(
+        bad_frequency.get("error").is_some(),
+        "zero frequency must fail"
+    );
+    let busy_unit = mcp_call(&server, "org.delete_unit", json!({ "id": unit_id })).await;
+    assert!(
+        busy_unit.get("error").is_some(),
+        "unit with position must not be deleted"
+    );
+    let missing_position_id = mcp_call(
+        &server,
+        "org.update_position",
+        json!({ "ratePerHour": 100 }),
+    )
+    .await;
+    assert!(
+        missing_position_id.get("error").is_some(),
+        "missing position id must fail"
+    );
+    let unknown_report = mcp_call(&server, "fca.report", json!({ "diagramId": "missing" })).await;
+    assert!(
+        unknown_report.get("error").is_some(),
+        "unknown diagram must fail"
+    );
+
+    // 6. Удаление должности через MCP очищает назначение у задач
+    let deleted_position =
+        mcp_ok(mcp_call(&server, "org.delete_position", json!({ "id": position_id })).await);
+    assert_eq!(deleted_position["clearedAssignments"], 3);
 }

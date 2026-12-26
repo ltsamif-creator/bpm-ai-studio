@@ -439,6 +439,36 @@ impl<'a> ReportBuilder<'a> {
                 );
             }
 
+            // Функциональная модель ФСА: формулировка функции «глагол + существительное»,
+            // классификация (main/auxiliary/excessive/missing) и значимость 0–10.
+            let function_formula = prop_string(&props, "functionFormula");
+            let explicit_functional_type = prop_string(&props, "functionalType").and_then(|raw| {
+                let lower = raw.to_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "main" | "auxiliary" | "excessive" | "missing"
+                ) {
+                    Some(lower)
+                } else {
+                    None
+                }
+            });
+            let functional_type =
+                explicit_functional_type
+                    .clone()
+                    .unwrap_or_else(|| match value_type.as_str() {
+                        "VA" => "main".to_string(),
+                        "BVA" => "auxiliary".to_string(),
+                        _ => "excessive".to_string(),
+                    });
+            let functional_type_source = if explicit_functional_type.is_some() {
+                "explicit"
+            } else {
+                "derived_from_value_type"
+            };
+            let significance =
+                prop_f64(&props, "significance").filter(|value| (0.0..=10.0).contains(value));
+
             let cost_per_instance = if automated {
                 0.0
             } else {
@@ -494,6 +524,11 @@ impl<'a> ReportBuilder<'a> {
                 "costPerInstance": round2(cost_per_instance),
                 "costMonth": round2(cost_per_instance * frequency),
                 "automated": automated,
+                "functionFormula": function_formula.clone().unwrap_or_else(|| element_name.clone()),
+                "functionFormulaProvided": function_formula.is_some(),
+                "functionalType": functional_type,
+                "functionalTypeSource": functional_type_source,
+                "significance": significance.map(round2),
                 "warnings": task_warnings,
             }));
 
@@ -726,6 +761,235 @@ impl<'a> ReportBuilder<'a> {
     }
 }
 
+fn functional_recommendation(
+    diagnosis: &str,
+    name: &str,
+    coefficient: Option<f64>,
+    cost: f64,
+    frequency: f64,
+) -> String {
+    match diagnosis {
+        "overpriced" => format!(
+            "«{}»: стоимость превышает значимость на {:.1} п.п. — снизить затраты (автоматизация, устранение дублирования, пересмотр способа реализации).",
+            name,
+            coefficient.unwrap_or(0.0) * 100.0
+        ),
+        "underfunded" => format!(
+            "«{}»: значимость превышает стоимость на {:.1} п.п. — функция недофинансирована; улучшить качество и надёжность реализации.",
+            name,
+            -coefficient.unwrap_or(0.0) * 100.0
+        ),
+        "excessive" => format!(
+            "«{}»: избыточная функция (стоимость {:.2} ₽/экз., {:.2} ₽/мес) — кандидат на устранение или сокращение объёма.",
+            name,
+            cost,
+            cost * frequency
+        ),
+        "missing" => format!(
+            "«{}»: недостающая функция — рассмотреть добавление шага/носителя функции.",
+            name
+        ),
+        "insufficient_data" => format!(
+            "«{}»: оцените значимость функции по шкале 0–10 (свойство significance), чтобы рассчитать Fi и коэффициент Ci − Fi.",
+            name
+        ),
+        _ => String::new(),
+    }
+}
+
+/// Функциональная часть ФСА (BPM CBOK гл. 7, теория ФСА):
+/// Ci — доля затрат функции, Fi — доля значимости, коэффициент = Ci − Fi.
+/// Диагностика: overpriced (Ci > Fi + 5 п.п.), underfunded (Ci < Fi − 5 п.п.),
+/// excessive (избыточная функция / значимость 0), missing (недостающая функция),
+/// insufficient_data (значимость не оценена), balanced (баланс).
+fn build_functional_analysis(tasks: &mut [Value], total_cost: f64, frequency: f64) -> Value {
+    let total_significance: f64 = tasks
+        .iter()
+        .filter_map(|task| task.get("significance").and_then(Value::as_f64))
+        .sum();
+
+    let mut by_type: BTreeMap<&'static str, u64> = BTreeMap::new();
+    for key in ["main", "auxiliary", "excessive", "missing"] {
+        by_type.insert(key, 0);
+    }
+
+    let mut explicit_formula_count = 0u64;
+    let mut missing_formula_tasks: Vec<Value> = Vec::new();
+    let mut significance_assessed_count = 0u64;
+    let mut overpriced_count = 0u64;
+    let mut underfunded_count = 0u64;
+    let mut balanced_count = 0u64;
+    let mut insufficient_data_count = 0u64;
+    let mut excessive_count = 0u64;
+    let mut missing_count = 0u64;
+    let mut excessive_cost = 0.0;
+    let mut problem_zones: Vec<Value> = Vec::new();
+    let mut recommendations: Vec<String> = Vec::new();
+
+    for task in tasks.iter_mut() {
+        let name = task
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let element_id = task
+            .get("elementId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let formula_provided = task
+            .get("functionFormulaProvided")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let formula = task
+            .get("functionFormula")
+            .and_then(Value::as_str)
+            .unwrap_or(&name)
+            .to_string();
+        let raw_type = task
+            .get("functionalType")
+            .and_then(Value::as_str)
+            .unwrap_or("auxiliary")
+            .to_string();
+        let type_key = match raw_type.as_str() {
+            "main" => "main",
+            "excessive" => "excessive",
+            "missing" => "missing",
+            _ => "auxiliary",
+        };
+        *by_type.entry(type_key).or_insert(0) += 1;
+
+        if formula_provided {
+            explicit_formula_count += 1;
+        } else {
+            missing_formula_tasks
+                .push(json!({ "elementId": element_id.clone(), "name": name.clone() }));
+        }
+
+        let significance = task.get("significance").and_then(Value::as_f64);
+        let cost = task
+            .get("costPerInstance")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let cost_share = if total_cost > 0.0 {
+            cost / total_cost
+        } else {
+            0.0
+        };
+
+        let (significance_share, coefficient, diagnosis) = if raw_type == "missing" {
+            (None, None, "missing")
+        } else if let Some(sig) = significance {
+            significance_assessed_count += 1;
+            let fi = if total_significance > 0.0 {
+                sig / total_significance
+            } else {
+                0.0
+            };
+            let coeff = cost_share - fi;
+            let diag = if raw_type == "excessive" || sig <= 0.0 {
+                "excessive"
+            } else if coeff > 0.05 {
+                "overpriced"
+            } else if coeff < -0.05 {
+                "underfunded"
+            } else {
+                "balanced"
+            };
+            (Some(fi), Some(coeff), diag)
+        } else if raw_type == "excessive" {
+            (None, None, "excessive")
+        } else {
+            (None, None, "insufficient_data")
+        };
+
+        match diagnosis {
+            "overpriced" => overpriced_count += 1,
+            "underfunded" => underfunded_count += 1,
+            "balanced" => balanced_count += 1,
+            "insufficient_data" => insufficient_data_count += 1,
+            "excessive" => {
+                excessive_count += 1;
+                excessive_cost += cost;
+            }
+            "missing" => missing_count += 1,
+            _ => {}
+        }
+
+        let recommendation =
+            functional_recommendation(diagnosis, &name, coefficient, cost, frequency);
+
+        if let Some(object) = task.as_object_mut() {
+            object.insert("costShare".to_string(), json!(round4(cost_share)));
+            object.insert(
+                "significanceShare".to_string(),
+                json!(significance_share.map(round4)),
+            );
+            object.insert("coefficient".to_string(), json!(coefficient.map(round4)));
+            object.insert(
+                "coefficientPercent".to_string(),
+                json!(coefficient.map(|value| round2(value * 100.0))),
+            );
+            object.insert("diagnosis".to_string(), json!(diagnosis));
+            if diagnosis != "balanced" {
+                object.insert(
+                    "functionalRecommendation".to_string(),
+                    json!(recommendation.clone()),
+                );
+            }
+        }
+
+        if diagnosis != "balanced" {
+            problem_zones.push(json!({
+                "elementId": element_id.clone(),
+                "name": name.clone(),
+                "functionFormula": formula.clone(),
+                "functionalType": raw_type,
+                "significance": significance.map(round2),
+                "costPerInstance": round2(cost),
+                "costMonth": round2(cost * frequency),
+                "costShare": round4(cost_share),
+                "significanceShare": significance_share.map(round4),
+                "coefficient": coefficient.map(round4),
+                "coefficientPercent": coefficient.map(|value| round2(value * 100.0)),
+                "diagnosis": diagnosis,
+                "recommendation": recommendation,
+            }));
+            if recommendations.len() < 40 {
+                recommendations.push(recommendation);
+            }
+        }
+        if !formula_provided && recommendations.len() < 40 {
+            recommendations.push(format!(
+                "«{}»: сформулируйте функцию по правилу «глагол + существительное» и укажите в свойстве functionFormula (сейчас используется название шага).",
+                name
+            ));
+        }
+    }
+
+    json!({
+        "theory": "ФСА: Ценность = Функция / Стоимость; Ci — доля затрат функции, Fi — доля значимости; коэффициент = Ci − Fi (порог ±5 п.п.)",
+        "functionCount": tasks.len(),
+        "explicitFormulaCount": explicit_formula_count,
+        "missingFormulaCount": missing_formula_tasks.len(),
+        "missingFormulaTasks": missing_formula_tasks,
+        "significanceAssessedCount": significance_assessed_count,
+        "totalSignificance": round2(total_significance),
+        "byType": by_type,
+        "overpricedCount": overpriced_count,
+        "underfundedCount": underfunded_count,
+        "balancedCount": balanced_count,
+        "insufficientDataCount": insufficient_data_count,
+        "excessiveCount": excessive_count,
+        "missingFunctionCount": missing_count,
+        "excessiveCostPerInstance": round2(excessive_cost),
+        "excessiveCostMonth": round2(excessive_cost * frequency),
+        "problemZoneCount": problem_zones.len(),
+        "problemZones": problem_zones,
+        "recommendations": recommendations,
+    })
+}
+
 impl FcaHandlers {
     pub fn set_params(state: &AppState, diagram_id: &str, args: Value) -> Result<Value, ApiError> {
         let conn = state
@@ -935,8 +1199,9 @@ impl FcaHandlers {
         let by_unit = builder.by_unit_json();
         let by_value = builder.by_value_json(total);
         let by_process = std::mem::take(&mut builder.by_process);
-        let tasks = std::mem::take(&mut builder.tasks);
+        let mut tasks = std::mem::take(&mut builder.tasks);
         let warnings = std::mem::take(&mut builder.warnings);
+        let functional = build_functional_analysis(&mut tasks, total.cost, frequency);
 
         let report = json!({
             "diagramId": diagram_id,
@@ -947,6 +1212,7 @@ impl FcaHandlers {
                 "includeChildren": params.include_children,
             },
             "summary": summary,
+            "functional": functional,
             "tasks": tasks,
             "byPosition": by_position,
             "byUnit": by_unit,
