@@ -16,6 +16,7 @@ use tracing::{debug, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use bpm_ai_studio::db;
+use bpm_ai_studio::handlers::convention::ConventionHandlers;
 use bpm_ai_studio::handlers::fca::FcaHandlers;
 use bpm_ai_studio::handlers::kb::KnowledgeHandlers;
 use bpm_ai_studio::handlers::org::OrgHandlers;
@@ -139,6 +140,13 @@ async fn main() {
         )
         .route("/api/fca/report", get(api_fca_report))
         .route("/api/fca/params/:diagramId", put(api_fca_set_params))
+        .route("/api/convention/get", get(convention_get))
+        .route("/api/convention/list_presets", get(convention_list_presets))
+        .route("/api/convention/update", post(convention_update))
+        .route(
+            "/api/convention/apply_preset",
+            post(convention_apply_preset),
+        )
         .route("/favicon.ico", get(favicon))
         .route("/", get(serve_index))
         .route("/assets/*path", get(serve_static))
@@ -1210,4 +1218,34 @@ async fn api_fca_report(
 ) -> Result<Json<Value>, ApiError> {
     let diagram_id = query.get("diagramId").map(String::as_str).unwrap_or("");
     FcaHandlers::report(&state.app_state, diagram_id).map(Json)
+}
+
+// ==========================================================================
+//              Модуль «Соглашение о моделировании» (Modeling Convention)
+// ==========================================================================
+
+async fn convention_get(State(state): State<Arc<AppServerState>>) -> Result<Json<Value>, ApiError> {
+    ConventionHandlers::get(&state.app_state).map(Json)
+}
+
+async fn convention_list_presets(
+    State(state): State<Arc<AppServerState>>,
+) -> Result<Json<Value>, ApiError> {
+    ConventionHandlers::list_presets(&state.app_state).map(Json)
+}
+
+async fn convention_update(
+    State(state): State<Arc<AppServerState>>,
+    body: axum::body::Body,
+) -> Result<Json<Value>, ApiError> {
+    let payload = read_json_body(body).await?;
+    ConventionHandlers::update(&state.app_state, payload).map(Json)
+}
+
+async fn convention_apply_preset(
+    State(state): State<Arc<AppServerState>>,
+    body: axum::body::Body,
+) -> Result<Json<Value>, ApiError> {
+    let payload = read_json_body(body).await?;
+    ConventionHandlers::apply_preset(&state.app_state, payload).map(Json)
 }

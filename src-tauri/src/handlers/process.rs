@@ -946,20 +946,43 @@ impl ProcessHandlers {
             }
         }
 
+        // Правило 6: проверка по соглашению о моделировании проекта
+        let (convention_name, convention_strictness, convention_violations) =
+            crate::handlers::convention::check_diagram(&conn, &elements, &flows);
+        for violation in &convention_violations {
+            let level = violation
+                .get("severity")
+                .and_then(|v| v.as_str())
+                .unwrap_or("warning");
+            match level {
+                "error" => errors.push(violation.clone()),
+                "warning" if severity == "warning" || severity == "all" => {
+                    warnings.push(violation.clone())
+                }
+                _ => {}
+            }
+        }
+
         let valid = errors.is_empty();
 
         info!(
-            "process.validate: diagramId={} valid={} errors={} warnings={}",
+            "process.validate: diagramId={} valid={} errors={} warnings={} conventions={}",
             diagram_id,
             valid,
             errors.len(),
-            warnings.len()
+            warnings.len(),
+            convention_violations.len()
         );
 
         Ok(json!({
             "valid": valid,
             "errors": errors,
-            "warnings": warnings
+            "warnings": warnings,
+            "conventions": convention_violations,
+            "convention": {
+                "name": convention_name,
+                "strictness": convention_strictness
+            }
         }))
     }
 

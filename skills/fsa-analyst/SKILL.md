@@ -110,6 +110,15 @@ updated: 2026-12-26
 - **ЕСЛИ** данных для полного 7-этапного ФСА мало, **ТО** предложи сокращённый быстрый старт из 5 шагов и явно укажи границы анализа.
 - **ЕСЛИ** рекомендации меняют бизнес-правила, контрольные точки, полномочия или оргструктуру, **ТО** запроси подтверждение владельца процесса и зафиксируй решение как организационное.
 
+## Соглашение о моделировании и требования ФСА
+
+Перед заполнением свойств ФСА сверься с соглашением проекта через `convention.get`:
+
+- Если в соглашении включены `fsa.requireFunctionFormula`, `fsa.requireFunctionalType` или `fsa.requireSignificance` — обязательны соответственно `properties.functionFormula`, `properties.functionalType` и `properties.significance` у каждой задачи-носителя функции. Нарушения попадут в `process.validate` (`conventions`) с уровнем строгости соглашения.
+- Если включены `org.forbidUnnamedRoles` или `org.laneMustReferencePosition` — перед ФСА убедись, что задачи и дорожки ссылаются на должности/роли оргструктуры, иначе расчёт стоимости будет неполным.
+- Инварианты «Неутомимого аналитика» (`invariants.enforceCompetencyLogic`, `invariants.enforceTransferredInformation`) всегда дают уровень `error`. Для ФСА это означает: каждая функция должна иметь компетентного исполнителя (роль/должность из оргструктуры), а информационные цепочки не должны разрываться. Не предлагай вариант ФСА, нарушающий эти инварианты, без явного организационного решения аналитика.
+- После изменений вызывай `process.validate` и устраняй нарушения соглашения до формирования итогового отчёта `fca.report`.
+
 ## Шаблон итоговой таблицы функций
 
 ```markdown
@@ -122,7 +131,8 @@ updated: 2026-12-26
 - `knowledge/fsa_1_concept.md` (`kb-diagrams-10`) — концепция, принципы, терминология, классификация функций.
 - `knowledge/fsa_2_methodology.md` (`kb-diagrams-11`) — 7 этапов ФСА, чек-листы перехода.
 - `knowledge/fsa_3_tools.md` (`kb-diagrams-12`) — шаблоны таблиц, ФСД, банк идей, матрица оценки, итоговый отчёт, чек-листы, типичные ошибки.
+- `knowledge/modeling_convention.md` (`kb-diagrams-13`) — соглашение о моделировании: параметры, пресеты, требования ФСА и инварианты.
 - `skills/interview-first/SKILL.md` — обязательное интервью и фиксация допущений до моделирования и расчёта.
-- MCP-инструменты: `org.get_structure`, `org.create_unit`, `org.update_unit`, `org.delete_unit`, `org.create_position`, `org.update_position`, `org.delete_position`, `fca.set_params`, `fca.report`, `process.get_diagram`, `process.update_element`, `process.validate`, `process.analyze`, `knowledge_base.search`.
+- MCP-инструменты: `org.get_structure`, `org.create_unit`, `org.update_unit`, `org.delete_unit`, `org.create_position`, `org.update_position`, `org.delete_position`, `fca.set_params`, `fca.report`, `convention.get`, `convention.list_presets`, `process.get_diagram`, `process.update_element`, `process.validate`, `process.analyze`, `knowledge_base.search`.
 - Интерфейс: раздел «ФСА» — KPI, структура ценности, функциональный анализ, предупреждения и таблицы; раздел «Оргструктура» — подразделения, должности и ставки; инспектор задачи — формула функции, тип функции, значимость, длительность, тип ценности, должность.
 - BPM CBOK: глава 7 (измерение эффективности, ABC/ФСА), глава 5 (анализ), глава 6 (проектирование).

@@ -251,6 +251,85 @@ export interface FcaReport {
   warnings: FcaWarning[];
 }
 
+export type ConventionSeverity = 'error' | 'warning' | 'info';
+
+export interface NamingParams {
+  language: string;
+  processPattern: string;
+  taskPattern: string;
+  eventPattern: string;
+  gatewayPattern: string;
+}
+
+export interface NotationParams {
+  requireStartEvent: boolean;
+  requireEndEvent: boolean;
+  allowedGatewayTypes: string[];
+  forbiddenElements: string[];
+}
+
+export interface StructureParams {
+  maxDecompositionDepth: number;
+  requireCallActivity: boolean;
+  laneRequired: boolean;
+}
+
+export interface ConventionOrgParams {
+  laneMustReferencePosition: boolean;
+  forbidUnnamedRoles: boolean;
+}
+
+export interface ConventionFsaParams {
+  requireFunctionFormula: boolean;
+  requireFunctionalType: boolean;
+  requireSignificance: boolean;
+}
+
+export interface LayoutParams {
+  flowDirection: string;
+  snapToGrid: boolean;
+}
+
+export interface InvariantsParams {
+  enforceCompetencyLogic: boolean;
+  enforceTransferredInformation: boolean;
+}
+
+export interface ConventionParams {
+  naming: NamingParams;
+  notation: NotationParams;
+  structure: StructureParams;
+  org: ConventionOrgParams;
+  fsa: ConventionFsaParams;
+  layout: LayoutParams;
+  invariants: InvariantsParams;
+  strictness: ConventionSeverity;
+}
+
+export interface ModelingConvention {
+  id: number;
+  projectId: number;
+  name: string;
+  description: string | null;
+  isActive: boolean;
+  params: ConventionParams;
+  updatedAt?: string | null;
+  message?: string;
+}
+
+export interface ConventionPreset {
+  id: number;
+  code: string;
+  name: string;
+  description: string | null;
+  params: ConventionParams;
+}
+
+export interface ConventionPresetsResponse {
+  presets: ConventionPreset[];
+  count: number;
+}
+
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string> | undefined),
@@ -385,4 +464,26 @@ export const apiClient = {
       `/api/fca/params/${encodeURIComponent(diagramId)}`,
       { method: 'PUT', body: JSON.stringify(payload) }
     ),
+
+  fetchConvention: () => apiRequest<ModelingConvention>('/api/convention/get'),
+
+  fetchConventionPresets: () =>
+    apiRequest<ConventionPresetsResponse>('/api/convention/list_presets'),
+
+  updateConvention: (payload: {
+    name?: string;
+    description?: string | null;
+    isActive?: boolean;
+    params: ConventionParams;
+  }) =>
+    apiRequest<ModelingConvention>('/api/convention/update', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  applyConventionPreset: (code: string) =>
+    apiRequest<ModelingConvention>('/api/convention/apply_preset', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
 };

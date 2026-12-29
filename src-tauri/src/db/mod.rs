@@ -128,6 +128,30 @@ pub fn run_migrations(pool: &DatabasePool) -> Result<(), rusqlite::Error> {
         CREATE INDEX IF NOT EXISTS idx_elements_diagram ON elements(diagram_id);
         CREATE INDEX IF NOT EXISTS idx_flows_diagram ON flows(diagram_id);
         CREATE INDEX IF NOT EXISTS idx_org_positions_unit ON org_positions(unit_id);
+
+        -- Таблица активного соглашения о моделировании проекта
+        CREATE TABLE IF NOT EXISTS modeling_convention (
+          id           INTEGER PRIMARY KEY AUTOINCREMENT,
+          project_id   INTEGER NOT NULL DEFAULT 1,       -- задел на мультипроектность/многопользовательскость
+          name         TEXT NOT NULL DEFAULT 'Соглашение о моделировании',
+          description  TEXT,
+          is_active    INTEGER NOT NULL DEFAULT 1,
+          params       TEXT NOT NULL DEFAULT '{}',        -- JSON со всеми параметрами
+          updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- Справочник пресетов (шаблонов) соглашения
+        CREATE TABLE IF NOT EXISTS convention_presets (
+          id           INTEGER PRIMARY KEY AUTOINCREMENT,
+          code         TEXT NOT NULL UNIQUE,            -- 'quick_start' | 'balanced' | 'strict_bpmn' | 'idef0'
+          name         TEXT NOT NULL,
+          description  TEXT,
+          params       TEXT NOT NULL DEFAULT '{}'       -- JSON-шаблон параметров
+        );
+
+        -- Индексы для новых таблиц
+        CREATE INDEX IF NOT EXISTS idx_modeling_project ON modeling_convention(project_id);
+        CREATE INDEX IF NOT EXISTS idx_presets_code ON convention_presets(code);
         "#,
     )?;
 

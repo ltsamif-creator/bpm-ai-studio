@@ -5,6 +5,10 @@ use axum::Json;
 use serde_json::{json, Value};
 use std::fmt;
 
+pub mod convention;
+
+// Публичный экспорт констант пресетов для MCP и UI
+pub use convention::{PRESET_BALANCED, PRESET_IDEF0, PRESET_QUICK_START, PRESET_STRICT_BPMN};
 pub mod fca;
 pub mod idef0;
 pub mod kb;

@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 use bpm_ai_studio::db;
+use bpm_ai_studio::handlers::convention::ConventionHandlers;
 use bpm_ai_studio::handlers::fca::FcaHandlers;
 use bpm_ai_studio::handlers::kb::KnowledgeHandlers;
 use bpm_ai_studio::handlers::org::OrgHandlers;
@@ -949,7 +950,7 @@ async fn mcp_exposes_org_and_fca_tools_with_functional_analysis() {
     let state = make_state().await;
     let server = McpServer::new(Arc::new(state));
 
-    // 1. Реестр MCP-инструментов: 31 инструмент, включая org.* и fca.*
+    // 1. Реестр MCP-инструментов: 33 инструмента, включая org.*, fca.* и convention.*
     let list = server
         .handle_request(json!({
             "jsonrpc": "2.0",
@@ -959,7 +960,7 @@ async fn mcp_exposes_org_and_fca_tools_with_functional_analysis() {
         }))
         .await;
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 31, "expected 31 MCP tools");
+    assert_eq!(tools.len(), 33, "expected 33 MCP tools");
     let names: Vec<String> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str().map(str::to_string))
@@ -974,6 +975,8 @@ async fn mcp_exposes_org_and_fca_tools_with_functional_analysis() {
         "org.delete_position",
         "fca.set_params",
         "fca.report",
+        "convention.get",
+        "convention.list_presets",
     ] {
         assert!(
             names.contains(&expected.to_string()),
@@ -1221,4 +1224,106 @@ async fn mcp_exposes_org_and_fca_tools_with_functional_analysis() {
     let deleted_position =
         mcp_ok(mcp_call(&server, "org.delete_position", json!({ "id": position_id })).await);
     assert_eq!(deleted_position["clearedAssignments"], 3);
+}
+
+#[tokio::test]
+async fn modeling_convention_get_presets_update_and_validation() {
+    let state = make_state().await;
+
+    // 1. Соглашение по умолчанию и 4 встроенных пресета
+    let convention = ConventionHandlers::get(&state).expect("get convention");
+    assert_eq!(convention["params"]["strictness"], "warning");
+    assert_eq!(convention["name"], "Соглашение о моделировании");
+
+    let presets = ConventionHandlers::list_presets(&state).expect("list presets");
+    assert_eq!(presets["count"], 4);
+    let codes: Vec<String> = presets["presets"]
+        .as_array()
+        .expect("presets")
+        .iter()
+        .filter_map(|preset| preset["code"].as_str().map(str::to_string))
+        .collect();
+    for code in ["quick_start", "balanced", "strict_bpmn", "idef0"] {
+        assert!(codes.contains(&code.to_string()), "missing preset {code}");
+    }
+
+    // 2. MCP-инструменты convention.get и convention.list_presets
+    let server = McpServer::new(Arc::new(make_state().await));
+    let mcp_convention = mcp_ok(mcp_call(&server, "convention.get", json!({})).await);
+    assert_eq!(mcp_convention["params"]["strictness"], "warning");
+    let mcp_presets = mcp_ok(mcp_call(&server, "convention.list_presets", json!({})).await);
+    assert_eq!(mcp_presets["count"], 4);
+
+    // 3. Применение пресета strict_bpmn и создание диаграммы
+    let applied = ConventionHandlers::apply_preset(&state, json!({ "code": "strict_bpmn" }))
+        .expect("apply preset");
+    assert_eq!(applied["params"]["strictness"], "error");
+    assert_eq!(applied["presetCode"], "strict_bpmn");
+
+    let diagram_id = create_process(&state, "Конвенциональный процесс").await;
+    add_task(&state, &diagram_id, "task", "Задача без роли", json!({})).await;
+    let validation = ProcessHandlers::dispatch(
+        &state,
+        "process.validate",
+        json!({ "diagramId": diagram_id, "severity": "all" }),
+    )
+    .await;
+    let violations = validation["conventions"]
+        .as_array()
+        .expect("conventions array");
+    assert!(
+        violations
+            .iter()
+            .any(|item| item["rule"] == "invariants.competencyLogic" && item["severity"] == "error"),
+        "competency invariant must always be error: {validation}"
+    );
+    assert_eq!(validation["convention"]["strictness"], "error");
+
+    // 4. Обновление соглашения: невалидный regex отклоняется, корректные параметры сохраняются
+    let mut params = applied["params"].clone();
+    params["naming"]["taskPattern"] = json!("^Task");
+    params["strictness"] = json!("info");
+    params["invariants"]["enforceCompetencyLogic"] = json!(false);
+    params["invariants"]["enforceTransferredInformation"] = json!(false);
+    params["fsa"]["requireFunctionFormula"] = json!(false);
+    params["fsa"]["requireFunctionalType"] = json!(false);
+    params["fsa"]["requireSignificance"] = json!(false);
+    params["org"]["forbidUnnamedRoles"] = json!(false);
+    params["org"]["laneMustReferencePosition"] = json!(false);
+    params["structure"]["laneRequired"] = json!(false);
+    params["structure"]["requireCallActivity"] = json!(false);
+    let updated = ConventionHandlers::update(
+        &state,
+        json!({
+            "name": "Кастомное соглашение",
+            "description": "Проверка обновления",
+            "params": params
+        }),
+    )
+    .expect("update convention");
+    assert_eq!(updated["name"], "Кастомное соглашение");
+    assert_eq!(updated["params"]["strictness"], "info");
+    assert_eq!(updated["params"]["naming"]["taskPattern"], "^Task");
+
+    let validation2 = ProcessHandlers::dispatch(
+        &state,
+        "process.validate",
+        json!({ "diagramId": diagram_id, "severity": "all" }),
+    )
+    .await;
+    let violations2 = validation2["conventions"]
+        .as_array()
+        .expect("conventions array");
+    assert!(
+        violations2
+            .iter()
+            .any(|item| item["rule"] == "naming.task" && item["severity"] == "info"),
+        "naming violation must use strictness level info: {validation2}"
+    );
+
+    let mut bad_params = updated["params"].clone();
+    bad_params["naming"]["taskPattern"] = json!("[unclosed");
+    let bad = ConventionHandlers::update(&state, json!({ "params": bad_params }))
+        .expect_err("invalid regex must fail");
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
 }

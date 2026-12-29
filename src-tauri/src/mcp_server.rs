@@ -1,3 +1,4 @@
+use crate::handlers::convention::ConventionHandlers;
 use crate::handlers::fca::FcaHandlers;
 use crate::handlers::idef0::Idef0Handlers;
 use crate::handlers::kb::KnowledgeHandlers;
@@ -414,6 +415,24 @@ fn mcp_tools() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "convention.get",
+            description: "Возвращает активное соглашение о моделировании проекта: правила именования, нотации, структуры, оргструктуры, ФСА, компоновки и инварианты «Неутомимого аналитика» (params, strictness).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        ToolDefinition {
+            name: "convention.list_presets",
+            description: "Возвращает список встроенных пресетов соглашения о моделировании (quick_start, balanced, strict_bpmn, idef0) с их параметрами.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        ToolDefinition {
             name: "system.settings.get",
             description: "Чтение настроек приложения (порт MCP, язык, директория скилов и т.д.).",
             input_schema: json!({
@@ -602,6 +621,10 @@ impl McpServer {
                 }
                 Err(error) => Err(error),
             },
+            "convention.get" => api_result_to_mcp(ConventionHandlers::get(&self.state)),
+            "convention.list_presets" => {
+                api_result_to_mcp(ConventionHandlers::list_presets(&self.state))
+            }
             "system.settings.get" => SettingsHandlers::get(&self.state, arguments).await,
             "system.settings.set" => SettingsHandlers::set(&self.state, arguments).await,
             "system.status" => Ok(self.handle_system_status()),

@@ -11,7 +11,10 @@ import KnowledgePanel from './components/KnowledgePanel';
 import ProcessRegistry from './components/ProcessRegistry';
 import OrgStructure from './components/OrgStructure';
 import FcaPanel from './components/FcaPanel';
+import Idef0Panel from './components/Idef0Panel';
+import ConventionsPage from './components/ConventionsPage';
 import ResultsDrawer, { type ResultsTab } from './components/ResultsDrawer';
+import { BoxIcon } from './components/icons';
 import {
   ConnectModal,
   CreateProcessModal,
@@ -34,6 +37,7 @@ import {
   CheckCircleIcon,
   ConnectIcon,
   DownloadIcon,
+  FileTextIcon,
   InfoIcon,
   LayersIcon,
   LightbulbIcon,
@@ -47,7 +51,7 @@ import {
   XIcon,
 } from './components/icons';
 
-type ViewMode = 'canvas' | 'knowledge' | 'registry' | 'org' | 'fca';
+type ViewMode = 'canvas' | 'knowledge' | 'registry' | 'org' | 'fca' | 'idef0' | 'convention';
 type ModalKind = 'create' | 'import' | 'templates' | 'connect' | null;
 
 interface PendingConnect {
@@ -202,6 +206,8 @@ function normalizeIssues(raw: unknown): ValidationIssue[] {
       elementType: typeof data.elementType === 'string' ? data.elementType : undefined,
       message: typeof data.message === 'string' ? data.message : 'Замечание валидации',
       severity: typeof data.severity === 'string' ? data.severity : 'error',
+      rule: typeof data.rule === 'string' ? data.rule : undefined,
+      source: typeof data.source === 'string' ? data.source : undefined,
     });
   }
   return issues;
@@ -1172,6 +1178,14 @@ export default function App() {
       valid: Boolean(data.valid),
       errors: normalizeIssues(data.errors),
       warnings: normalizeIssues(data.warnings),
+      conventions: normalizeIssues(data.conventions),
+      convention:
+        data.convention && typeof data.convention === 'object'
+          ? {
+              name: String(data.convention.name ?? ''),
+              strictness: String(data.convention.strictness ?? ''),
+            }
+          : null,
     };
     setValidation(result);
     setResultsTab('validation');
@@ -1551,6 +1565,24 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={`app-nav-tab ${viewMode === 'idef0' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('idef0')}
+            title="IDEF0 - контекстные диаграммы и декомпозиция (BPM CBOK глава 4)"
+          >
+            <BoxIcon size={15} />
+            IDEF0
+          </button>
+          <button
+            type="button"
+            className={`app-nav-tab ${viewMode === 'convention' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('convention')}
+            title="Соглашение о моделировании: правила именования, нотации, структуры, ФСА и инварианты"
+          >
+            <FileTextIcon size={15} />
+            Соглашение о моделировании
+          </button>
+          <button
+            type="button"
             className={`app-nav-tab ${viewMode === 'knowledge' ? 'is-active' : ''}`}
             onClick={() => setViewMode('knowledge')}
             title="База знаний BPM CBOK"
@@ -1613,6 +1645,27 @@ export default function App() {
             onOpenOrg={() => setViewMode('org')}
             onNotify={pushToast}
           />
+          <Idef0Panel
+            currentDiagramId={diagramId}
+            refreshKey={dataVersion}
+            onOpenProcess={handleOpenProcess}
+            onOpenBpmn={() => setViewMode('canvas')}
+            onNotify={(kind, message, title) => pushToast(kind, message, title)}
+          />
+        </div>
+      ) : viewMode === 'idef0' ? (
+        <div className="app-body view-body">
+          <Idef0Panel
+            currentDiagramId={diagramId}
+            refreshKey={dataVersion}
+            onOpenProcess={handleOpenProcess}
+            onOpenBpmn={() => setViewMode('canvas')}
+            onNotify={pushToast}
+          />
+        </div>
+      ) : viewMode === 'convention' ? (
+        <div className="app-body view-body">
+          <ConventionsPage onChanged={handleDataChanged} onNotify={pushToast} />
         </div>
       ) : (
         <div className="app-body editor-layout">

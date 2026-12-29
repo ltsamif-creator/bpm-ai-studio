@@ -2,13 +2,22 @@ export interface ValidationIssue {
   elementId?: string | null;
   elementType?: string;
   message: string;
-  severity: 'error' | 'warning' | string;
+  severity: 'error' | 'warning' | 'info' | string;
+  rule?: string;
+  source?: string;
+}
+
+export interface ConventionValidationMeta {
+  name: string;
+  strictness: string;
 }
 
 export interface ValidationResult {
   valid: boolean;
   errors: ValidationIssue[];
   warnings: ValidationIssue[];
+  conventions?: ValidationIssue[];
+  convention?: ConventionValidationMeta | null;
 }
 
 export interface Bottleneck {
@@ -59,4 +68,12 @@ export interface TemplateInfo {
   id: string;
   name: string;
   description: string;
+}
+
+export interface Idef0PanelProps {
+  currentDiagramId: string | null;
+  refreshKey: number;
+  onOpenProcess: (diagramId: string) => void;
+  onOpenBpmn: () => void;
+  onNotify: (message: string) => void;
 }

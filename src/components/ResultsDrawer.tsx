@@ -5,6 +5,7 @@ import {
   AlertCircleIcon,
   AlertTriangleIcon,
   CheckCircleIcon,
+  InfoIcon,
   LightbulbIcon,
   SparklesIcon,
   TargetIcon,
@@ -175,7 +176,11 @@ function ValidationContent({
     );
   }
 
-  const total = validation.errors.length + validation.warnings.length;
+  const infoIssues = (validation.conventions ?? []).filter(
+    (issue) => issue.severity === 'info'
+  );
+  const conventionViolations = validation.conventions ?? [];
+  const total = validation.errors.length + validation.warnings.length + infoIssues.length;
 
   return (
     <div className="results-content">
@@ -189,14 +194,29 @@ function ValidationContent({
           </div>
           <div className="result-banner-sub">
             Ошибок: {validation.errors.length} · Предупреждений: {validation.warnings.length}
+            {infoIssues.length > 0 ? ` · Информационных: ${infoIssues.length}` : ''}
           </div>
         </div>
       </div>
 
+      {validation.convention && (
+        <div className="convention-result-meta">
+          <span className="convention-result-name">
+            Соглашение: {validation.convention.name}
+          </span>
+          <span className={`convention-severity-chip is-${validation.convention.strictness}`}>
+            строгость: {severityText(validation.convention.strictness)}
+          </span>
+          <span className="convention-result-count">
+            нарушений соглашения: {conventionViolations.length}
+          </span>
+        </div>
+      )}
+
       {total === 0 && (
         <div className="results-empty-row">
           Все проверки пройдены: start/end события на месте, изолированных элементов и тупиков
-          нет.
+          нет, нарушения соглашения о моделировании отсутствуют.
         </div>
       )}
 
@@ -215,9 +235,23 @@ function ValidationContent({
           emptyText="Предупреждений нет"
           onFocusElement={onFocusElement}
         />
+        <IssueGroup
+          title="Информация (соглашение)"
+          tone="info"
+          issues={infoIssues}
+          emptyText="Информационных замечаний нет"
+          onFocusElement={onFocusElement}
+        />
       </div>
     </div>
   );
+}
+
+function severityText(severity: string): string {
+  if (severity === 'error') return 'ошибка';
+  if (severity === 'warning') return 'предупреждение';
+  if (severity === 'info') return 'информация';
+  return severity || '—';
 }
 
 function IssueGroup({
@@ -228,7 +262,7 @@ function IssueGroup({
   onFocusElement,
 }: {
   title: string;
-  tone: 'error' | 'warning';
+  tone: 'error' | 'warning' | 'info';
   issues: ValidationIssue[];
   emptyText: string;
   onFocusElement: (id: string) => void;
@@ -258,15 +292,19 @@ function IssueGroup({
                 <span className="issue-card-icon">
                   {tone === 'error' ? (
                     <AlertCircleIcon size={16} />
-                  ) : (
+                  ) : tone === 'warning' ? (
                     <AlertTriangleIcon size={16} />
+                  ) : (
+                    <InfoIcon size={16} />
                   )}
                 </span>
                 <span className="issue-card-body">
                   <span className="issue-card-message">{issue.message}</span>
-                  {issue.elementType && (
+                  {(issue.elementType || issue.source === 'convention') && (
                     <span className="issue-card-meta">
-                      {issue.elementType}
+                      {issue.source === 'convention' ? 'соглашение' : ''}
+                      {issue.source === 'convention' && issue.elementType ? ' · ' : ''}
+                      {issue.elementType ?? ''}
                       {issue.elementId ? ` · ${truncate(issue.elementId, 14)}` : ''}
                     </span>
                   )}

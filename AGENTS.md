@@ -144,7 +144,7 @@
 │                ▼                                             │
 │  Rust Core: bpmn_engine/parser, handlers/*, db (SQLite)      │
 │  SQLite: %LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db       │
-│  Knowledge: {app}\knowledge\*.md (12 статей: CBOK, ФСА, инициатива) │
+│  Knowledge: {app}\knowledge\*.md (13 статей: CBOK, ФСА, соглашение, инициатива) │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -152,12 +152,14 @@
 
 - **Frontend (React/TS, `src/`):** визуальный редактор BPMN 2.0 (SVG-холст, панорамирование/масштаб, drag-and-drop, изменение размера, соединение потоков, инспектор свойств), панель базы знаний BPM CBOK, выезжающая панель результатов проверки/анализа, модальные окна создания/импорта/шаблонов.
 - **Статический сервер (axum):** отдаёт `index.html`, `/assets/*` и SPA-fallback; защищает от path traversal, кэширует ассеты, ограничивает размер тела запроса; `/health` возвращает версию и статус.
-- **MCP HTTP Server:** тот же axum-сервер, `POST /mcp`, JSON-RPC 2.0, Streamable HTTP; 31 инструмент (см. раздел 4), доступен любым MCP-клиентам (Claude, Cursor, OpenCode, свой агент), включая `org.*` (7) и `fca.*` (2) для ФСА.
+- **MCP HTTP Server:** тот же axum-сервер, `POST /mcp`, JSON-RPC 2.0, Streamable HTTP; 33 инструмента (см. раздел 4), доступен любым MCP-клиентам (Claude, Cursor, OpenCode, свой агент), включая `org.*` (7) и `fca.*` (2) для ФСА, а также `convention.*` (2) для соглашения о моделировании.
 - **Внутренний UI API (`/api/*`):** REST-эндпоинты того же axum-сервера, обслуживающие интерфейс приложения (реестр и иерархия процессов, оргструктура, ФСА, восстановление снимка для Undo/Redo). MCP-инструменты оргструктуры и ФСА (`org.*`, `fca.*`) зарегистрированы отдельно; детали — в разделах 4.9, 4.10 и 5.
 - **Rust Core:** бизнес-логика, модель процесса, собственный парсер/генератор BPMN 2.0 XML (`quick-xml`), валидатор, статический анализатор CBOK, шаблоны процессов, IDEF0, оргструктура и функционально-стоимостной анализ (ФСА).
 - **SQLite (`rusqlite`, bundled):** локальное хранение проектов, диаграмм, элементов, потоков, отчётов анализа, метрик.
-- **База знаний (`knowledge/*.md`):** 12 статей с YAML frontmatter (8 статей BPM CBOK + 3 статьи по ФСА: `fsa_1_concept.md`, `fsa_2_methodology.md`, `fsa_3_tools.md` + статья об инициативе «Неутомимый аналитик»); встроены в бандл фронтенда для панели «База знаний» и доступны агентам через `knowledge_base.search`.
-- **Скилы агентов (`skills/`):** `interview-first/SKILL.md` (сначала интервью и допущения — потом модель), `fsa-analyst/SKILL.md` (ФСА по 7 этапам, вопросы, формула «глагол + существительное», Ci/Fi/Ci−Fi, инструменты `org.*`/`fca.*`), `tireless-analyst/SKILL.md` (перебор вариантов).
+- **База знаний (`knowledge/*.md`):** 13 статей с YAML frontmatter (8 статей BPM CBOK + 3 статьи по ФСА: `fsa_1_concept.md`, `fsa_2_methodology.md`, `fsa_3_tools.md` + статья об инициативе «Неутомимый аналитик» + статья о соглашении о моделировании `modeling_convention.md`); встроены в бандл фронтенда для панели «База знаний» и доступны агентам через `knowledge_base.search`.
+- **Скилы агентов (`skills/`):** `interview-first/SKILL.md` (сначала интервью и допущения — потом модель; проверка соглашения через `convention.get`/`convention.list_presets`), `fsa-analyst/SKILL.md` (ФСА по 7 этапам, вопросы, формула «глагол + существительное», Ci/Fi/Ci−Fi, инструменты `org.*`/`fca.*`, требования ФСА из соглашения), `tireless-analyst/SKILL.md` (перебор вариантов).
+- **Соглашение о моделировании (конвенция проекта):** таблицы `modeling_convention` и `convention_presets` в SQLite; 4 встроенных пресета (`quick_start`, `balanced`, `strict_bpmn`, `idef0`); страница UI «Соглашение о моделировании»; проверка диаграмм по соглашению в `process.validate` (поля `conventions` и `convention`); MCP `convention.get` и `convention.list_presets`; инварианты «Неутомимого аналитика» всегда уровня `error`.
+- **IDEF0 поддержка:** добавлена панель `Idef0Panel.tsx` в навигации с инструментами `idef0.build_a0`, `idef0.refine`, `idef0.link_to_bpmn`. Иконка `BoxIcon` добавлена для обозначения раздела.
 
 ### 3.1. Расположение файлов и переменные окружения
 
@@ -555,7 +557,7 @@
 
 ### 4.9 Внутренний UI API (`/api/*`, не MCP)
 
-Эти эндпоинты предназначены для интерфейса приложения: реестр процессов, иерархия вызовов, оргструктура и ФСА; MCP-контракт (31 инструмент, включая `org.*` и `fca.*`, см. 4.10) они не заменяют. Все ответы — JSON, ошибки — HTTP 4xx/5xx с телом `{ "error": "текст" }`.
+Эти эндпоинты предназначены для интерфейса приложения: реестр процессов, иерархия вызовов, оргструктура, ФСА и соглашение о моделировании; MCP-контракт (33 инструмента, включая `org.*`, `fca.*` и `convention.*`, см. 4.10–4.11) они не заменяют. Все ответы — JSON, ошибки — HTTP 4xx/5xx с телом `{ "error": "текст" }`.
 
 **Реестр и структура процессов (BPMN):**
 - `GET /api/processes` → `{ "processes": [{ "diagramId", "processId", "name", "type", "elementCount", "flowCount", "taskCount", "callActivityCount", "parentIds", "childCount", "createdAt", "updatedAt" }], "edges": [{ "parentDiagramId", "childDiagramId", "elementId", "elementName", "elementType" }], "count": number }`. Рёбра строятся по элементам `callActivity`/`subprocess` со свойством `properties.calledDiagramId`.
@@ -575,7 +577,13 @@
 - Расчёт использует свойства элементов: `durationMin` (длительность на экземпляр, мин), `valueType` (`VA` | `BVA` | `NVA`), `assigneePositionId` (должность из оргструктуры; при отсутствии — сопоставление `role` с названием/кодом должности), `calledDiagramId` (для `callActivity`/`subprocess` — рекурсивная свёртка затрат дочернего процесса при `includeChildren=true`). Ставка = `ratePerHour` должности; стоимость задачи = `durationMin / 60 * ratePerHour`. Задачи `serviceTask`/`scriptTask` без должности считаются автоматизированными (ставка 0). При отсутствии длительности, должности или ставки формируются предупреждения. **Важно:** если у `callActivity`/`subprocess` задана собственная `durationMin`, она учитывается как отдельная задача-вызов (сверх затрат дочернего процесса); для чистой свёртки без двойного счёта у элемента-вызова должны быть только `calledDiagramId` (и при необходимости `documentation`), без `durationMin`/должности. Без `includeChildren` такой вызов учитывается как задача с предупреждениями `missing_duration` / `missing_assignee`.
 - `POST /api/shutdown` — локальная команда корректной остановки сервера (используется CLI `--shutdown` и деинсталлятором); ответ `{ "success": true, "message": "…" }`.
 
-### 4.10 MCP-инструменты оргструктуры и ФСА (добавлены в v0.1.0+, всего 31 инструмент)
+**Соглашение о моделировании (настройки проекта):**
+- `GET /api/convention/get` → активное соглашение: `{ "id", "projectId", "name", "description", "isActive", "params": { "naming", "notation", "structure", "org", "fsa", "layout", "invariants", "strictness" }, "updatedAt" }`. Если соглашения ещё нет, создаётся значение по умолчанию (пресет `balanced`, `strictness = "warning"`).
+- `GET /api/convention/list_presets` → `{ "presets": [{ "id", "code", "name", "description", "params" }], "count": 4 }`.
+- `POST /api/convention/update` `{ "name"?, "description"?, "isActive"?, "params": {...} }` — валидирует регулярные выражения именования, диапазон `maxDecompositionDepth` (1–50), допустимые типы шлюзов; некорректные данные → `400 Bad Request`. Сохраняет соглашение и возвращает его.
+- `POST /api/convention/apply_preset` `{ "code": "quick_start" | "balanced" | "strict_bpmn" | "idef0" }` (либо `{ "presetId": number }`) — заменяет `params` активного соглашения параметрами пресета, сохраняя название и описание; ответ — обновлённое соглашение с полем `presetCode`.
+
+### 4.10 MCP-инструменты оргструктуры и ФСА (добавлены в v0.1.0+, всего 33 инструмента)
 
 Оргструктура (BPM CBOK гл. 7, 10) и функционально-стоимостной анализ доступны агентам напрямую через MCP (те же операции, что в UI API; ошибки возвращаются как JSON-RPC `error` с кодом `-32602` для ошибок входных данных и `-32603` для внутренних):
 
@@ -597,6 +605,15 @@
 Отчёт `fca.report` для каждой задачи возвращает `functionFormula`, `functionalType`, `functionalTypeSource`, `significance`, `costShare` (Ci), `significanceShare` (Fi), `coefficient` (Ci − Fi в долях), `coefficientPercent` (п.п.), `diagnosis` (`overpriced` при Ci − Fi > +5 п.п., `underfunded` при < −5 п.п., `balanced`, `excessive`, `missing`, `insufficient_data`) и `functionalRecommendation`. Блок `functional` содержит: `theory`, `functionCount`, `explicitFormulaCount`, `missingFormulaCount`, `missingFormulaTasks`, `significanceAssessedCount`, `totalSignificance`, `byType`, `overpricedCount`, `underfundedCount`, `balancedCount`, `insufficientDataCount`, `excessiveCount`, `missingFunctionCount`, `excessiveCostPerInstance`, `excessiveCostMonth`, `problemZoneCount`, `problemZones`, `recommendations`.
 
 **Скилы и знания по ФСА:** `skills/fsa-analyst/SKILL.md` (7 этапов, обязательные вопросы, протокол работы с `org.*`/`fca.*`, правила Ci−Fi, шаблоны отчёта); `skills/interview-first/SKILL.md` (вопросы об объекте, цели, форме ФСА, функциях, значимости, ставках, допущениях до моделирования); статьи `knowledge/fsa_1_concept.md` (`kb-diagrams-10`), `knowledge/fsa_2_methodology.md` (`kb-diagrams-11`), `knowledge/fsa_3_tools.md` (`kb-diagrams-12`).
+
+### 4.11 MCP-инструменты соглашения о моделировании (добавлены в v0.1.0+, всего 33 инструмента)
+
+- `convention.get` `{}` → активное соглашение о моделировании (то же, что `GET /api/convention/get`).
+- `convention.list_presets` `{}` → `{ "presets": [...], "count": 4 }` (`quick_start`, `balanced`, `strict_bpmn`, `idef0`).
+
+**Интеграция с валидацией (`process.validate`):** в ответ добавлены поля `conventions` (все нарушения соглашения: `{ "source": "convention", "rule", "elementId", "elementType", "message", "severity" }`) и `convention` (`{ "name", "strictness" }`). Нарушения с уровнем `strictness = "error"` добавляются в `errors` и делают `valid = false`; `warning` — в `warnings` (при `severity` фильтре `warning`/`all`); `info` — только в `conventions`. Исключения: нарушения инвариантов «Неутомимого аналитика» (`invariants.competencyLogic`, `invariants.transferredInformation`) **всегда** имеют `severity = "error"` независимо от `strictness`; нарушения компоновки (`layout.snapToGrid`) всегда `info`. Правила: `naming.task/event/gateway`, `notation.forbiddenElements/allowedGatewayTypes/requireStartEvent/requireEndEvent`, `structure.laneRequired/requireCallActivity`, `org.forbidUnnamedRoles/laneMustReferencePosition`, `fsa.requireFunctionFormula/requireFunctionalType/requireSignificance`, `layout.snapToGrid`, `invariants.competencyLogic/transferredInformation`.
+
+**Знание и скилы по соглашению:** статья `knowledge/modeling_convention.md` (`kb-diagrams-13`); `skills/interview-first/SKILL.md` (протокол `convention.get`/`convention.list_presets` до моделирования и `process.validate` после); `skills/fsa-analyst/SKILL.md` (требования ФСА из соглашения и инварианты).
 
 ## 5. Модели данных (SQLite)
 
@@ -728,6 +745,30 @@ CREATE TABLE fca_params (
 );
 ```
 
+### Таблица `modeling_convention` (активное соглашение о моделировании проекта)
+```sql
+CREATE TABLE modeling_convention (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL DEFAULT 1, -- задел на мультипроектность
+  name TEXT NOT NULL DEFAULT 'Соглашение о моделировании',
+  description TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  params TEXT NOT NULL DEFAULT '{}', -- JSON: naming, notation, structure, org, fsa, layout, invariants, strictness
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+```
+
+### Таблица `convention_presets` (справочник пресетов соглашения)
+```sql
+CREATE TABLE convention_presets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE, -- 'quick_start' | 'balanced' | 'strict_bpmn' | 'idef0'
+  name TEXT NOT NULL,
+  description TEXT,
+  params TEXT NOT NULL DEFAULT '{}' -- JSON-шаблон параметров
+);
+```
+
 **Иерархия процессов** отдельной таблицы не требует: связи «родитель → дочерний процесс» хранятся в элементах `callActivity`/`subprocess` через `properties.calledDiagramId` (JSON), что позволяет задавать их и через MCP (`process.add_element`/`process.update_element`), и через UI API. **Свойства элементов для ФСА и структуры:** `properties.assigneePositionId`, `properties.durationMin`, `properties.valueType`, `properties.role`, `properties.calledDiagramId`, а также функциональной модели ФСА: `properties.functionFormula`, `properties.functionalType` (`main` | `auxiliary` | `excessive` | `missing`), `properties.significance` (0–10). Новые поля хранятся в JSON `properties` и не требуют изменения схемы БД.
 
 ## 6. Структура репозитория
@@ -743,7 +784,7 @@ BPM AI Studio/
 │   │   ├── main.rs               # Точка входа: axum, статика, порт, БД, браузер, /api/*, CLI фоновой службы, логирование, трей
 │   │   ├── lib.rs                # Экспорт модулей для тестов
 │   │   ├── mcp_server.rs         # MCP: tools/list, tools/call, JSON-RPC 2.0
-│   │   ├── db/mod.rs             # SQLite схема, миграции (9 таблиц)
+│   │   ├── db/mod.rs             # SQLite схема, миграции (11 таблиц)
 │   │   ├── bpmn_engine/
 │   │   │   ├── mod.rs            # Валидатор, анализ, модель
 │   │   │   ├── model.rs          # Модель BPMN-элементов/потоков
@@ -754,12 +795,13 @@ BPM AI Studio/
 │   │       ├── registry.rs       # Реестр процессов, иерархия callActivity, привязка дочерних процессов
 │   │       ├── org.rs            # Оргструктура: подразделения, должности, ставки
 │   │       ├── fca.rs            # Функционально-стоимостной анализ (ФСА)
+│   │       ├── convention.rs     # Соглашение о моделировании: параметры, пресеты, проверка диаграмм
 │   │       ├── idef0.rs          # build_a0, refine, link_to_bpmn
 │   │       ├── kb.rs             # загрузка knowledge/*.md, скоринг, безопасные выдержки
 │   │       ├── templates.rs      # 6 шаблонов процессов, парсинг и наполнение диаграммы
 │   │       └── settings.rs       # system.settings.get/set
-│   ├── tests/mcp_tests.rs        # 12 интеграционных тестов MCP
-│   ├── tests/api_tests.rs        # 5 интеграционных тестов UI API (реестр, оргструктура, ФСА, миграция старой БД, восстановление снимка)
+│   ├── tests/mcp_tests.rs        # 2 интеграционных теста MCP
+│   ├── tests/api_tests.rs        # 7 интеграционных тестов UI API/MCP (реестр, оргструктура, ФСА, соглашение о моделировании, миграция старой БД, восстановление снимка)
 │   ├── gen/dist/                 # Сборка фронтенда (Vite outDir)
 │   └── tauri.conf.json           # Конфигурация Tauri (на перспективу)
 ├── src/                          # Frontend (React + TypeScript + Vite)
@@ -774,7 +816,9 @@ BPM AI Studio/
 │   │   ├── ProcessRegistry.tsx   # Реестр процессов, поиск, иерархия вызовов
 │   │   ├── OrgStructure.tsx      # Оргструктура: подразделения, должности, ставки
 │   │   ├── FcaPanel.tsx          # ФСА: отчёт по стоимости, трудоёмкости, ценности
-│   │   ├── ResultsDrawer.tsx     # Вкладки «Проверка» и «Анализ CBOK»
+│   │   ├── ConventionsPage.tsx   # Соглашение о моделировании: параметры, пресеты, сохранение
+│   │   ├── Idef0Panel.tsx        # IDEF0 панель (build_a0, refine, link_to_bpmn)
+│   │   ├── ResultsDrawer.tsx     # Вкладки «Проверка» и «Анализ CBOK» (включая info-замечания соглашения)
 │   │   ├── KnowledgePanel.tsx    # База знаний BPM CBOK (Markdown-статьи)
 │   │   ├── Modals.tsx            # Создание, импорт, шаблоны, соединение
 │   │   ├── Markdown.tsx          # Локальный рендер Markdown статей
@@ -783,7 +827,7 @@ BPM AI Studio/
 │   ├── stores/diagram.ts         # Zustand-хранилище диаграммы
 │   └── mcp_client/index.ts       # JSON-RPC клиент к /mcp, MCP_DISPLAY_ENDPOINT
 ├── assets/                       # Логотип и иконка приложения: bpm-ai-studio-logo.svg/.png, bpm-ai-studio.ico
-├── knowledge/                    # 12 статей (*.md с YAML frontmatter: 8 BPM CBOK + 3 статьи по ФСА + инициатива)
+├── knowledge/                    # 13 статей (*.md с YAML frontmatter: 8 BPM CBOK + 3 статьи по ФСА + соглашение о моделировании + инициатива)
 ├── skills/                       # Скилы агентов: interview-first/SKILL.md (интервью до моделирования), fsa-analyst/SKILL.md (ФСА), tireless-analyst/SKILL.md (перебор вариантов)
 ├── examples/                     # Заготовка для примеров (пока .gitkeep)
 ├── installer/
@@ -809,6 +853,7 @@ BPM AI Studio/
 - [ ] Все существующие тесты проходят: `cargo test` (если тесты есть).
 - [ ] JSON-RPC 2.0 обработка ошибок: каждый инструмент возвращает `{jsonrpc:"2.0", id, error}` при некорректных входных данных.
 - [ ] inputSchema валидирует входные параметры (отсутствие обязательного поля → ошибка, неверный тип → ошибка).
+- [ ] UI компоненты синхронизированы с бэкендом (IDEF0 панель добавлена в навигацию и работает через MCP-инструменты).
 
 ### 7.2. Требования к MCP-инструментам (если спринт реализует инструмент)
 
@@ -817,6 +862,7 @@ BPM AI Studio/
 - [ ] Инструмент вызывается через HTTP `POST /mcp` и возвращает корректный JSON-RPC ответ.
 - [ ] inputSchema соответствует разделу 4 AGENTS.md (поля, типы, required, enum).
 - [ ] Выходной документ соответствует схеме из раздела 4 AGENTS.md.
+- [ ] Для новых инструментов добавлены интеграционные тесты в `src-tauri/tests/mcp_tests.rs`.
 
 ### 7.3. Требования к базе данных (если спринт меняет модели)
 
@@ -856,20 +902,21 @@ BPM AI Studio/
 Что реально проверено и работает (v0.1.0, декабрь 2026):
 
 - **Бэкенд:** `cargo build --release` проходит; бинарник `bpm-ai-studio.exe` (~9,2 МБ) объединяет axum-сервер статики и MCP Streamable HTTP на `127.0.0.1:3100` (порт через `BPM_PORT`). Неиспользуемые зависимости `tauri`, `tower-http`, `thiserror` удалены из `src-tauri/Cargo.toml`; Tauri-оболочка остаётся на перспективу.
-- **MCP-инструменты:** все 31 зарегистрированы в `mcp_server.rs` и проверены через HTTP `POST /mcp` и интеграционные тесты: `process.*` (13), `idef0.*` (3), `knowledge_base.search`, `templates.*` (2), `org.*` (7: `get_structure`, `create_unit`, `update_unit`, `delete_unit`, `create_position`, `update_position`, `delete_position`), `fca.*` (2: `set_params`, `report`), `system.settings.get/set`, `system.status`. `system.status` возвращает фактический порт из `BPM_PORT`. Некорректные аргументы и неизвестные инструменты/методы возвращают JSON-RPC `error`.
+- **MCP-инструменты:** все 33 зарегистрированы в `mcp_server.rs` и проверены через HTTP `POST /mcp` и интеграционные тесты: `process.*` (13), `idef0.*` (3), `knowledge_base.search`, `templates.*` (2), `org.*` (7: `get_structure`, `create_unit`, `update_unit`, `delete_unit`, `create_position`, `update_position`, `delete_position`), `fca.*` (2: `set_params`, `report`), `convention.*` (2: `get`, `list_presets`), `system.settings.get/set`, `system.status`. `system.status` возвращает фактический порт из `BPM_PORT`. Некорректные аргументы и неизвестные инструменты/методы возвращают JSON-RPC `error`.
 - **BPMN 2.0 XML:** собственный парсер/генератор на `quick-xml` (`bpmn_engine/parser.rs`): namespace-префиксы и default namespace, BPMN DI (координаты/размеры), условия потоков, дорожки. DTD/DOCTYPE отклоняются (защита от XXE и entity expansion). `process.create` с `bpmn_xml`, `process.import_xml` и `templates.apply` наполняют `elements`/`flows`; `process.export_xml` генерирует валидный XML с DI. Некорректный XML возвращает JSON-RPC `error` без паники.
 - **Шаблоны процессов:** `templates.apply` создаёт диаграмму в проекте, парсит XML шаблона и заполняет элементы/потоки (проверено: Order-to-Cash — 6 элементов, 5 потоков; round-trip export → import → validate → analyze).
-- **База знаний:** 12 статей `knowledge/*.md` с YAML frontmatter (8 статей BPM CBOK + 3 статьи по ФСА `fsa_1_concept.md`, `fsa_2_methodology.md`, `fsa_3_tools.md` + статья об инициативе «Неутомимый аналитик»); `knowledge_base.search` ищет по ним, возвращает `file` (и дублирующее `file_path`). `extract_frontmatter` поддерживает LF/CRLF, BOM, пустой frontmatter и обрезанные файлы; `excerpt` строится по символам UTF-8 (исправлена паника на кириллице, покрыта unit- и интеграционным тестами).
+- **База знаний:** 13 статей `knowledge/*.md` с YAML frontmatter (8 статей BPM CBOK + 3 статьи по ФСА `fsa_1_concept.md`, `fsa_2_methodology.md`, `fsa_3_tools.md` + статья о соглашении о моделировании `modeling_convention.md` + статья об инициативе «Неутомимый аналитик»); `knowledge_base.search` ищет по ним, возвращает `file` (и дублирующее `file_path`). `extract_frontmatter` поддерживает LF/CRLF, BOM, пустой frontmatter и обрезанные файлы; `excerpt` строится по символам UTF-8 (исправлена паника на кириллице, покрыта unit- и интеграционным тестами).
 - **Инициатива «Неутомимый аналитик»:** концепция автономного перебора вариантов процесса с сохранением компетенций и передаваемой информации зафиксирована в `README.md`, `AGENTS.md` §1.3, `PROJECT_PLAN.md` (M8), статье `knowledge/09-tireless-analyst.md` и скиле `skills/tireless-analyst/SKILL.md` (протокол перебора, инварианты, правила для ИИ-агента). `process.analyze` статически выявляет петли доработки (rework loops) и передачи работы между ролями (handoffs) как источники потерь времени. Отдельных MCP-инструментов перебора пока нет — контракт требует согласования.
-- **Фронтенд (React + TypeScript + Vite, `src/`):** светлая дизайн-система без внешних шрифтов/CDN; SVG-холст с панорамированием (инструмент «Рука» / средняя кнопка мыши), зумом, fit-to-content, перетаскиванием, изменением размера за 8 ручек **всех** элементов (задачи, контейнеры, артефакты свободно; события и шлюзы, включая XOR/AND/OR, — с сохранением квадратных пропорций, минимум 32 px), drag-and-drop из палитры (исправлено: `effectAllowed='copyMove'`, приём `application/x-bpm-element`/`text/plain`/`text`, dragenter/dragleave со счётчиком), добавлением по клику в свободное место, соединением потоков с условием; **множественное выделение**: Shift/Ctrl/Cmd+клик добавляет/исключает элемент, рамка (marquee) на пустом месте холста выделяет пересекающиеся элементы (с Shift — добавляет к текущему выделению), групповое перемещение перетаскиванием любого выделенного элемента (batch-сохранение через `process.update_element` с откатом при ошибке), групповое удаление клавишей Delete и из инспектора; **история действий (Undo/Redo)**: Ctrl+Z / Ctrl+Y (и Ctrl+Shift+Z), кнопки отмены/повтора в шапке, до 10 действий в стеке, снимки `elements + flows` до/после действия, восстановление через `PUT /api/processes/:id/content` (охватывает добавление, изменение свойств/имени, перемещение и групповое перемещение, ресайз, удаление, дублирование, создание потока, базовую цепочку; история сбрасывается при смене/создании/импорте процесса); инспектор элемента/потока/обзора/группы (состав выделения, удаление выбранных) с полями ФСА (длительность, тип ценности VA/BVA/NVA, должность) и вызовом процесса (`calledDiagramId`); выезжающая панель «Проверка»/«Анализ CBOK»; верхняя навигация «Холст / Реестр процессов / Оргструктура / ФСА / База знаний» и быстрый переключатель процесса; реестр процессов с поиском, деревом иерархии вызовов, переименованием, удалением, привязкой существующего/созданием нового дочернего процесса; оргструктура (подразделения, должности, ставки, штат); панель ФСА (KPI, доли VA/BVA/NVA, предупреждения, таблицы по должностям, подразделениям, процессам и задачам); панель «База знаний» с Markdown; модальные окна создания/импорта/шаблонов; тосты; горячие клавиши; автосохранение в SQLite; восстановление последней диаграммы; стартовая цепочка «Начало → Задача → Конец»; на приветственном экране — карточка инициативы «Неутомимый аналитик».
-- **Внутренний UI API:** `src-tauri/src/main.rs` (маршруты `/api/*`, `POST /api/shutdown`) + `handlers/registry.rs`, `handlers/org.rs`, `handlers/fca.rs`; клиент — `src/api.ts`. MCP-контракт расширен до 31 инструмента (`org.*` — 7, `fca.*` — 2) и синхронизирован с теми же обработчиками.
+- **Фронтенд (React + TypeScript + Vite, `src/`):** светлая дизайн-система без внешних шрифтов/CDN; SVG-холст с панорамированием (инструмент «Рука» / средняя кнопка мыши), зумом, fit-to-content, перетаскиванием, изменением размера за 8 ручек **всех** элементов (задачи, контейнеры, артефакты свободно; события и шлюзы, включая XOR/AND/OR, — с сохранением квадратных пропорций, минимум 32 px), drag-and-drop из палитры (исправлено: `effectAllowed='copyMove'`, приём `application/x-bpm-element`/`text/plain`/`text`, dragenter/dragleave со счётчиком), добавлением по клику в свободное место, соединением потоков с условием; **множественное выделение**: Shift/Ctrl/Cmd+клик добавляет/исключает элемент, рамка (marquee) на пустом месте холста выделяет пересекающиеся элементы (с Shift — добавляет к текущему выделению), групповое перемещение перетаскиванием любого выделенного элемента (batch-сохранение через `process.update_element` с откатом при ошибке), групповое удаление клавишей Delete и из инспектора; **история действий (Undo/Redo)**: Ctrl+Z / Ctrl+Y (и Ctrl+Shift+Z), кнопки отмены/повтора в шапке, до 10 действий в стеке, снимки `elements + flows` до/после действия, восстановление через `PUT /api/processes/:id/content` (охватывает добавление, изменение свойств/имени, перемещение и групповое перемещение, ресайз, удаление, дублирование, создание потока, базовую цепочку; история сбрасывается при смене/создании/импорте процесса); инспектор элемента/потока/обзора/группы (состав выделения, удаление выбранных) с полями ФСА (длительность, тип ценности VA/BVA/NVA, должность) и вызовом процесса (`calledDiagramId`); выезжающая панель «Проверка»/«Анализ CBOK»; верхняя навигация «Холст / Реестр процессов / Оргструктура / ФСА / Соглашение о моделировании / База знаний» и быстрый переключатель процесса; страница «Соглашение о моделировании» (редактирование названия, описания, строгости и параметров всех групп, допустимые типы шлюзов, запрещённые элементы, инварианты, применение 4 пресетов, сохранение); реестр процессов с поиском, деревом иерархии вызовов, переименованием, удалением, привязкой существующего/созданием нового дочернего процесса; оргструктура (подразделения, должности, ставки, штат); панель ФСА (KPI, доли VA/BVA/NVA, предупреждения, таблицы по должностям, подразделениям, процессам и задачам); панель «База знаний» с Markdown; модальные окна создания/импорта/шаблонов; тосты; горячие клавиши; автосохранение в SQLite; восстановление последней диаграммы; стартовая цепочка «Начало → Задача → Конец»; на приветственном экране — карточка инициативы «Неутомимый аналитик».
+- **Внутренний UI API:** `src-tauri/src/main.rs` (маршруты `/api/*`, `POST /api/shutdown`) + `handlers/registry.rs`, `handlers/org.rs`, `handlers/fca.rs`, `handlers/convention.rs`; клиент — `src/api.ts`. MCP-контракт расширен до 33 инструментов (`org.*` — 7, `fca.*` — 2, `convention.*` — 2) и синхронизирован с теми же обработчиками.
 - **Статика и запуск:** сервер отдаёт `www` (Vite `outDir = src-tauri/gen/dist`), `/favicon.ico` → 204, защита от path traversal (400), `Cache-Control` для ассетов, лимит тела 16 МБ, `/health`. Второй экземпляр на занятом порту открывает уже работающий сервер (в интерактивном режиме) и выходит. Release-бинарник под Windows — GUI-subsystem без консольного окна; фоновая служба с автозапуском HKCU Run (`--background`), логи в `%LOCALAPPDATA%\BPM AI Studio\logs\server.log`, остановка `--shutdown`. БД по умолчанию — `%LOCALAPPDATA%\BPM AI Studio\bpm_ai_studio.db`; при первом запуске автоматически создаётся и мигрируется (старая БД рядом с exe переносится). Переменные окружения: `BPM_PORT`, `BPM_STUDIO_DB_PATH`, `BPM_KNOWLEDGE_DIR`, `BPM_STATIC_DIR`, `BPM_NO_BROWSER`.
-- **Качество кода:** `cargo fmt` применён; `cargo clippy --all-targets -- -D warnings` — 0 предупреждений; `cargo test` — 26 тестов (8 unit: 4 парсера + 4 базы знаний; 12 интеграционных MCP в `src-tauri/tests/mcp_tests.rs`; 6 интеграционных UI API/MCP в `src-tauri/tests/api_tests.rs`, включая миграцию старой таблицы `elements` без `updated_at`, восстановление снимка диаграммы и org/fca MCP-инструменты с функциональным анализом ФСА) проходят; `npx tsc --noEmit` и `npm run build` проходят без ошибок.
+- **Качество кода:** `cargo fmt` применён; `cargo clippy --all-targets -- -D warnings` — 0 предупреждений; `cargo test` — 19 тестов (10 unit в библиотеке: парсер BPMN, база знаний, соглашение о моделировании; 7 интеграционных UI API/MCP в `src-tauri/tests/api_tests.rs`, включая миграцию старой таблицы `elements` без `updated_at`, восстановление снимка диаграммы, org/fca MCP-инструменты и соглашение о моделировании; 2 в `src-tauri/tests/mcp_tests.rs`) проходят; `npx tsc --noEmit`, `npm run build` и `cargo build --release` проходят без ошибок.
 - **Проверка UI:** портативная раскладка (exe + www + knowledge + data) на порту 3210 проверена headless Edge через CDP: приветствие, создание процесса, добавление элементов, drag, resize, соединение с условием, валидация, анализ, база знаний, шаблоны, перезагрузка с восстановлением, drag-and-drop из палитры, навигация по разделам, реестр процессов с иерархией, оргструктура, ФСА с расчётом и редактирование длительности в инспекторе — без ошибок консоли. Перемещение элемента реальными событиями мыши (pointerdown → pointermove → pointerup) проверено: координаты сохраняются в БД, ошибок сохраняется 0. Также проверены CLI: `--shutdown`, `--install-autostart`, `--uninstall-autostart`, запись логов в файл.
 - **Исправление ошибки перетаскивания:** в старых БД отсутствовала колонка `elements.updated_at`, из-за чего `process.update_element` (и очистка ссылок при удалении) падали с `no such column: updated_at`, а фронтенд откатывал позицию. Миграция `ensure_column` добавляет колонку идемпотентно; покрыто тестом `legacy_elements_table_is_migrated_and_updates_work`.
 - **Множественное выделение и ресайз (проверено CDP реальными событиями мыши):** Shift+клик выбирает 2 элемента, групповое перетаскивание сдвигает оба в БД на одинаковую дельту, клик по пустому месту сбрасывает выделение, рамка выделяет только пересекающиеся элементы, у XOR-шлюза и startEvent отображаются 8 ручек, ресайз сохраняет квадрат (56×56 → 135×135; 44×44 → 83×83), Delete удаляет группу вместе со связанными потоками.
 - **Отмена/повтор действий (проверено CDP):** Ctrl+Z отменяет перемещение (координаты в БД возвращаются), изменение размера, добавление элемента с палитры и удаление элемента вместе с потоками (восстанавливаются те же `id` и `conditionExpression`); Ctrl+Y повторяет действие; после 12 действий в стеке остаётся 10, 11-й Ctrl+Z ничего не меняет и показывает «Отменять нечего»; кнопки в шапке отражают доступность и подпись действия; ошибок консоли нет.
-- **ФСА по теории (концепция, 7 этапов, инструменты):** в базу знаний добавлены 3 статьи (`fsa_1_concept.md`, `fsa_2_methodology.md`, `fsa_3_tools.md`) с id `kb-diagrams-10/11/12`; всего 12 статей. Добавлен скил `fsa-analyst/SKILL.md`, расширен `interview-first` вопросами ФСА. MCP: 9 новых инструментов (`org.*`, `fca.*`), в отчёт `fca.report` добавлен блок `functional` (формула функции, тип функции, значимость, Ci/Fi/Ci−Fi, диагнозы overpriced/underfunded/balanced/excessive/missing/insufficient_data, проблемные зоны и рекомендации) и поля задач; UI инспектора — поля `functionFormula`, `functionalType`, `significance`; панель «ФСА» показывает функциональный анализ. Проверено интеграционным тестом `mcp_exposes_org_and_fca_tools_with_functional_analysis` (31 MCP-инструмент, расчёт 900 ₽/экз., VA 600 ₽ — underfunded −8,33 п.п., NVA 300 ₽ — overpriced +8,33 п.п., отсутствие significance → insufficient_data).
+- **ФСА по теории (концепция, 7 этапов, инструменты):** в базу знаний добавлены 3 статьи (`fsa_1_concept.md`, `fsa_2_methodology.md`, `fsa_3_tools.md`) с id `kb-diagrams-10/11/12`; всего 13 статей. Добавлен скил `fsa-analyst/SKILL.md`, расширен `interview-first` вопросами ФСА. MCP: 9 новых инструментов (`org.*`, `fca.*`), в отчёт `fca.report` добавлен блок `functional` (формула функции, тип функции, значимость, Ci/Fi/Ci−Fi, диагнозы overpriced/underfunded/balanced/excessive/missing/insufficient_data, проблемные зоны и рекомендации) и поля задач; UI инспектора — поля `functionFormula`, `functionalType`, `significance`; панель «ФСА» показывает функциональный анализ. Проверено интеграционным тестом `mcp_exposes_org_and_fca_tools_with_functional_analysis` (33 MCP-инструмента, расчёт 900 ₽/экз., VA 600 ₽ — underfunded −8,33 п.п., NVA 300 ₽ — overpriced +8,33 п.п., отсутствие significance → insufficient_data).
+- **Соглашение о моделировании:** добавлены таблицы `modeling_convention` и `convention_presets` (4 встроенных пресета: `quick_start`, `balanced`, `strict_bpmn`, `idef0`), модуль `handlers/convention.rs` (параметры именования/нотации/структуры/оргструктуры/ФСА/компоновки/инвариантов, валидация regex, проверка диаграмм `check_diagram`), UI-страница «Соглашение о моделировании» (`ConventionsPage.tsx`), MCP-инструменты `convention.get` и `convention.list_presets`, API `/api/convention/*`, интеграция с `process.validate` (поля `conventions` и `convention`, уровни `error`/`warning`/`info`; инварианты «Неутомимого аналитика» всегда `error`), статья `knowledge/modeling_convention.md` (`kb-diagrams-13`), обновлены скилы `interview-first` и `fsa-analyst`. Проверено интеграционным тестом `modeling_convention_get_presets_update_and_validation`: пресет `strict_bpmn` → нарушение `invariants.competencyLogic` уровня `error`; переключение на `info` → нарушение `naming.task` уровня `info`; некорректный regex → `400 Bad Request`.
 - **Иконка и трей:** сгенерирован фирменный логотип `assets/bpm-ai-studio-logo.svg/.png` (индиго-градиент, стартовое событие, задача, шлюз-ромб с mint-акцентом, две ветки к конечным событиям) и мультиразмерный `assets/bpm-ai-studio.ico` (16, 24, 32, 48, 64, 128, 256). Иконка встроена в exe (`build.rs` → `windres`), используется установщиком (`SetupIconFile`), ярлыками и значком в системном трее. Проверено: скрытое окно `BpmAiStudioTrayWindow` создаётся, `Shell_NotifyIconW(NIM_ADD)` успешен, команда меню «Остановить сервер и выйти» корректно завершает процесс.
 - **Установщик:** `installer/bpm_ai_studio.iss` (Inno Setup 7, `PrivilegesRequired=admin`, `CloseApplications=force`, `SetupIconFile=..\assets\bpm-ai-studio.ico`, `UninstallDisplayIcon`), результат — `installer/output/BPM_AI_Studio_Setup_0.1.0.exe`.
 - **Документация:** `README.md` (английский), `AGENTS.md` (этот файл), `PROJECT_PLAN.md` (русский).
@@ -877,7 +924,7 @@ BPM AI Studio/
 **Известные ограничения (честно):**
 - Tauri runtime не подключён: UI открывается в системном браузере по локальному адресу; `src-tauri/tauri.conf.json` оставлен на перспективу.
 - Редактирование и удаление уже созданных потоков в UI не реализовано: в MCP-контракте нет `process.update_flow`/`process.delete_flow` (добавление таких инструментов требует согласования с заказчиком). Поток можно создать с условием и просмотреть в инспекторе.
-- IDEF0-инструменты (`idef0.*`) реализованы на бэкенде, но визуального редактора IDEF0 во фронтенде пока нет.
+- IDEF0-инструменты (`idef0.*` — build_a0, refine, link_to_bpmn) реализованы на бэкенде и доступны через MCP, но визуального редактора IDEF0 во фронтенде пока нет.
 - Панель «База знаний» использует статьи, встроенные в бандл при сборке Vite; бэкенд читает `knowledge/*.md` из каталога установки для `knowledge_base.search`.
 - `skills/` содержит три скила: `interview-first/SKILL.md` — обязательный протокол «сначала интервью — потом модель» (агент не создаёт и не меняет диаграмму, пока не собрана полная информация о процессе и окружении; спрашивает про границы, роли, данные, бизнес-правила, метрики, допущения, необходимость ФСА/должностей/ставок, функции и значимость, связи с другими процессами; черновик — только по явному запросу с пометкой и списком допущений), `fsa-analyst/SKILL.md` — проведение ФСА по 7 этапам теории (обязательные вопросы этапов 1–3, формулировка функций «глагол + существительное», классификация, значимость 0–10, протокол работы с `org.*`/`fca.*`, интерпретация Ci/Fi/Ci−Fi и рекомендации) и `tireless-analyst/SKILL.md` (протокол «Неутомимого аналитика», ссылается на `interview-first` и `fsa-analyst`); `examples/` пока содержит только `.gitkeep`.
 - Полноценная установка поверх `C:\Program Files (x86)\BPM AI Studio` требует прав администратора (UAC); автоматическая проверка выполнена на портативной копии релизной сборки. В рабочей среде без прав администратора новая версия развёрнута в `%LOCALAPPDATA%\BPM AI Studio\app` с автозапуском HKCU Run; для обновления Program Files нужно запустить новый установщик и подтвердить UAC.
@@ -888,12 +935,13 @@ BPM AI Studio/
 | Критерий MVP | Статус |
 |--------------|--------|
 | Установка через .exe | ✅ `installer/output/BPM_AI_Studio_Setup_0.1.0.exe` собран (Inno Setup); ⚠️ установка на чистую машину требует UAC |
-| Создать BPMN-процесс через агента | ✅ 31 MCP-инструмент (включая `org.*` и `fca.*`), проверено по HTTP и интеграционными тестами |
+| Создать BPMN-процесс через агента | ✅ 33 MCP-инструмента (включая `org.*`, `fca.*` и `convention.*`), проверено по HTTP и интеграционными тестами |
 | Визуальный редактор BPMN | ✅ Холст, палитра, drag/resize, потоки, инспектор, автосохранение |
 | Статическая валидация + уточняющие вопросы | ✅ `process.validate` и `process.analyze`, отчёт в `analysis_reports` |
 | Экспорт/импорт BPMN 2.0 XML | ✅ С DI, кириллицей, conditionExpression, round-trip |
 | Подключение любого MCP-агента | ✅ `http://127.0.0.1:3100/mcp` (порт настраивается через `BPM_PORT`) |
-| База знаний BPM CBOK и ФСА | ✅ 12 статей: 8 CBOK + 3 статьи по ФСА + инициатива «Неутомимый аналитик»; панель в UI + `knowledge_base.search` |
+| База знаний BPM CBOK и ФСА | ✅ 13 статей: 8 CBOK + 3 статьи по ФСА + соглашение о моделировании + инициатива «Неутомимый аналитик»; панель в UI + `knowledge_base.search` |
+| Соглашение о моделировании проекта | ✅ Пресеты (`quick_start`, `balanced`, `strict_bpmn`, `idef0`), страница настроек в UI, проверка диаграмм в `process.validate` с уровнями `error`/`warning`/`info`, инварианты «Неутомимого аналитика» всегда `error`, MCP `convention.get`/`convention.list_presets` |
 | Шаблоны процессов | ✅ 6 шаблонов, `templates.apply` создаёт готовую диаграмму |
 | Навигация по процессам и сложная структура | ✅ Реестр процессов, поиск, переименование, удаление, дерево иерархии вызовов (`calledDiagramId`), привязка/создание дочерних процессов |
 | Оргструктура и ФСА (BPM CBOK гл. 7, 10) | ✅ Подразделения, должности, ставки; ABC-отчёт по должностям/подразделениям/процессам/типам ценности, свёртка дочерних процессов |
@@ -905,7 +953,7 @@ BPM AI Studio/
 
 ### Вывод
 
-Проект находится на **стадии рабочего MVP**: ядро, MCP-сервер (31 инструмент, включая оргструктуру и ФСА), визуальный редактор BPMN 2.0, проверка/анализ CBOK, ФСА по теории (функциональная модель, Ci/Fi/Ci−Fi), база знаний (12 статей, включая 3 статьи по ФСА и инициативу «Неутомимый аналитик»), скилы `interview-first` / `fsa-analyst` / `tireless-analyst`, шаблоны и BPMN 2.0 XML round-trip работают и покрыты тестами. До полноценного продукта осталось: согласовать и добавить инструменты редактирования потоков (при необходимости), визуализация IDEF0, расширение тестов UI/установки и решение по Tauri-оболочке, а также развитие инициативы «Неутомимый аналитик» по этапу M8 `PROJECT_PLAN.md`.
+Проект находится на **стадии рабочего MVP**: ядро, MCP-сервер (33 инструмента, включая оргструктуру, ФСА и соглашение о моделировании), визуальный редактор BPMN 2.0, проверка/анализ CBOK, соглашение о моделировании с пресетами и проверкой диаграмм, ФСА по теории (функциональная модель, Ci/Fi/Ci−Fi), база знаний (13 статей, включая 3 статьи по ФСА, соглашение о моделировании и инициативу «Неутомимый аналитик»), скилы `interview-first` / `fsa-analyst` / `tireless-analyst`, шаблоны и BPMN 2.0 XML round-trip работают и покрыты тестами. До полноценного продукта осталось: согласовать и добавить инструменты редактирования потоков (при необходимости), визуализация IDEF0, расширение тестов UI/установки и решение по Tauri-оболочке, а также развитие инициативы «Неутомимый аналитик» по этапу M8 `PROJECT_PLAN.md`.
 
 ---
 

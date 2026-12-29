@@ -394,6 +394,17 @@ export function CalculatorIcon(props: IconProps) {
   );
 }
 
+export function BoxIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="4" y="3" width="16" height="18" rx="2.5" strokeWidth="2" />
+      <path d="M4 9h16M4 13.5h10" strokeWidth="2" strokeLinecap="round" />
+      <rect x="17" y="4" width="2" height="2" fill="#10b981" />
+      <rect x="17" y="16" width="2" height="2" fill="#10b981" />
+    </Svg>
+  );
+}
+
 export function FolderIcon(props: IconProps) {
   return (
     <Svg {...props}>
