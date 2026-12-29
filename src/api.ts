@@ -3,6 +3,8 @@
  * Используется только интерфейсом приложения; контракт MCP не затрагивается.
  */
 
+import type { Idef0Document } from './types';
+
 const API_BASE_URL =
   import.meta.env.VITE_MCP_URL || (import.meta.env.DEV ? 'http://127.0.0.1:3100' : '');
 
@@ -389,6 +391,21 @@ export const apiClient = {
       flowCount: number;
       message: string;
     }>(`/api/processes/${encodeURIComponent(diagramId)}/content`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  saveIdef0: (
+    diagramId: string,
+    payload: Pick<Idef0Document, 'name' | 'inputs' | 'outputs' | 'controls' | 'mechanisms'>
+  ) =>
+    apiRequest<{
+      success: boolean;
+      diagramId: string;
+      name: string;
+      idef0Json: Idef0Document;
+      message: string;
+    }>(`/api/processes/${encodeURIComponent(diagramId)}/idef0`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),

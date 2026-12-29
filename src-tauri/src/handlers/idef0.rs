@@ -1,9 +1,26 @@
-use crate::handlers::AppState;
+use crate::handlers::{ApiError, AppState};
 use chrono::Utc;
-use rusqlite::params;
-use serde_json::{json, Value};
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Map, Value};
 use tracing::info;
 use uuid::Uuid;
+
+fn parse_idef0_names(value: &Value, field: &str) -> Result<Vec<String>, ApiError> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| ApiError::bad_request(format!("Поле {} должно быть массивом", field)))?;
+    let mut result = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item.as_str().ok_or_else(|| {
+            ApiError::bad_request(format!("Поле {} должно содержать только строки", field))
+        })?;
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            result.push(trimmed.to_string());
+        }
+    }
+    Ok(result)
+}
 
 pub struct Idef0Handlers;
 
@@ -150,6 +167,116 @@ impl Idef0Handlers {
         Ok(json!({
             "childDiagramId": child_diagram_id,
             "message": "IDEF0 дочерняя диаграмма создана"
+        }))
+    }
+
+    /// Обновить контекстную диаграмму IDEF0 (название функции и ICOM-списки).
+    /// Используется интерфейсом приложения (`PUT /api/processes/:id/idef0`).
+    pub fn update_diagram(
+        state: &AppState,
+        diagram_id: &str,
+        args: Value,
+    ) -> Result<Value, ApiError> {
+        let diagram_id = diagram_id.trim();
+        if diagram_id.is_empty() {
+            return Err(ApiError::bad_request("Не указан идентификатор диаграммы"));
+        }
+
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| ApiError::internal("Не удалось получить доступ к базе данных"))?;
+
+        let existing: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT type, idef0_json FROM diagrams WHERE id = ?1",
+                params![diagram_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (diagram_type, raw_json) = existing
+            .ok_or_else(|| ApiError::not_found(format!("Диаграмма {} не найдена", diagram_id)))?;
+        if diagram_type != "idef0" {
+            return Err(ApiError::bad_request(
+                "Диаграмма не является IDEF0-диаграммой",
+            ));
+        }
+
+        let mut doc: Map<String, Value> = raw_json
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
+
+        if !doc
+            .get("functionId")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            doc.insert("functionId".to_string(), json!(Uuid::new_v4().to_string()));
+        }
+
+        let current_name = doc
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Контекстная диаграмма A0")
+            .to_string();
+        let mut name = current_name;
+
+        if let Some(value) = args.get("name") {
+            let text = value
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    ApiError::bad_request("Название IDEF0-диаграммы не может быть пустым")
+                })?;
+            if text.chars().count() > 200 {
+                return Err(ApiError::bad_request(
+                    "Название IDEF0-диаграммы не должно превышать 200 символов",
+                ));
+            }
+            name = text.to_string();
+            doc.insert("name".to_string(), json!(name));
+        }
+
+        if !doc
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            doc.insert("type".to_string(), json!("A0"));
+        }
+
+        for field in ["inputs", "outputs", "controls", "mechanisms"] {
+            if let Some(value) = args.get(field) {
+                let items = parse_idef0_names(value, field)?;
+                doc.insert(field.to_string(), json!(items));
+            } else if !doc.get(field).is_some_and(Value::is_array) {
+                doc.insert(field.to_string(), json!([]));
+            }
+        }
+
+        let serialized = serde_json::to_string(&Value::Object(doc.clone()))?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE diagrams SET name = ?1, idef0_json = ?2, updated_at = ?3 WHERE id = ?4",
+            params![name, serialized, now, diagram_id],
+        )?;
+
+        info!(
+            "idef0.update_diagram: diagramId={} name='{}'",
+            diagram_id, name
+        );
+
+        Ok(json!({
+            "success": true,
+            "diagramId": diagram_id,
+            "name": name,
+            "idef0Json": doc,
+            "message": "IDEF0-диаграмма сохранена"
         }))
     }
 

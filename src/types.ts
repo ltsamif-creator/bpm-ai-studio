@@ -70,10 +70,15 @@ export interface TemplateInfo {
   description: string;
 }
 
-export interface Idef0PanelProps {
-  currentDiagramId: string | null;
-  refreshKey: number;
-  onOpenProcess: (diagramId: string) => void;
-  onOpenBpmn: () => void;
-  onNotify: (message: string) => void;
+export interface Idef0Document {
+  functionId?: string;
+  name: string;
+  type: string;
+  inputs: string[];
+  outputs: string[];
+  controls: string[];
+  mechanisms: string[];
+  parentDiagramId?: string;
+  parentFunctionId?: string;
+  [key: string]: unknown;
 }

@@ -384,9 +384,15 @@ export default function ProcessRegistry({
                     {isCurrent && <span className="tag tag-indigo">открыт</span>}
                   </div>
                   <div className="registry-card-meta">
-                    <span>задач: {process.taskCount}</span>
-                    <span>элементов: {process.elementCount}</span>
-                    <span>потоков: {process.flowCount}</span>
+                    {process.type === 'idef0' ? (
+                      <span>IDEF0 · A0 (ICOM)</span>
+                    ) : (
+                      <>
+                        <span>задач: {process.taskCount}</span>
+                        <span>элементов: {process.elementCount}</span>
+                        <span>потоков: {process.flowCount}</span>
+                      </>
+                    )}
                     {process.childCount > 0 && <span>вызовов: {process.childCount}</span>}
                   </div>
                 </button>
@@ -446,7 +452,11 @@ export default function ProcessRegistry({
                       )}
                     </span>
                     <span className="registry-tree-badges">
-                      <span className="badge-soft">{process.taskCount} задач</span>
+                      {process.type === 'idef0' ? (
+                        <span className="badge-soft">IDEF0</span>
+                      ) : (
+                        <span className="badge-soft">{process.taskCount} задач</span>
+                      )}
                       {process.childCount > 0 && (
                         <span className="badge-soft">{process.childCount} доч.</span>
                       )}
@@ -509,7 +519,9 @@ export default function ProcessRegistry({
               </div>
 
               <div className="registry-detail-meta">
-                <span>Тип: {selected.type}</span>
+                <span>
+                  Тип: {selected.type === 'idef0' ? 'IDEF0 · A0' : selected.type === 'bpmn' ? 'BPMN 2.0' : selected.type}
+                </span>
                 <span>Обновлён: {formatDate(selected.updatedAt)}</span>
               </div>
 

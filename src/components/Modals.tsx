@@ -75,14 +75,36 @@ function Modal({ title, subtitle, icon, size = 'md', onClose, children }: ModalP
 
 /* --------------------------- Создание процесса ---------------------------- */
 
+export type CreateProcessOptions =
+  | { type: 'bpmn'; starter: 'chain' | 'empty' }
+  | {
+      type: 'idef0';
+      inputs: string[];
+      outputs: string[];
+      controls: string[];
+      mechanisms: string[];
+    };
+
 interface CreateProcessModalProps {
   onClose: () => void;
-  onCreate: (name: string, starter: 'chain' | 'empty') => Promise<boolean>;
+  onCreate: (name: string, options: CreateProcessOptions) => Promise<boolean>;
+}
+
+function parseIcomLines(value: string): string[] {
+  return value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
 }
 
 export function CreateProcessModal({ onClose, onCreate }: CreateProcessModalProps) {
   const [name, setName] = useState('Новый процесс');
+  const [processType, setProcessType] = useState<'bpmn' | 'idef0'>('bpmn');
   const [starter, setStarter] = useState<'chain' | 'empty'>('chain');
+  const [inputs, setInputs] = useState('Исходные данные');
+  const [outputs, setOutputs] = useState('Результат работы');
+  const [controls, setControls] = useState('Управление процессом');
+  const [mechanisms, setMechanisms] = useState('Система, обеспечивающая выполнение');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -104,7 +126,17 @@ export function CreateProcessModal({ onClose, onCreate }: CreateProcessModalProp
     }
     setError(null);
     setSubmitting(true);
-    const ok = await onCreate(trimmed, starter);
+    const options: CreateProcessOptions =
+      processType === 'bpmn'
+        ? { type: 'bpmn', starter }
+        : {
+            type: 'idef0',
+            inputs: parseIcomLines(inputs),
+            outputs: parseIcomLines(outputs),
+            controls: parseIcomLines(controls),
+            mechanisms: parseIcomLines(mechanisms),
+          };
+    const ok = await onCreate(trimmed, options);
     setSubmitting(false);
     if (ok) onClose();
   };
@@ -112,7 +144,11 @@ export function CreateProcessModal({ onClose, onCreate }: CreateProcessModalProp
   return (
     <Modal
       title="Новый процесс"
-      subtitle="BPMN 2.0 диаграмма будет сохранена в локальной базе данных"
+      subtitle={
+        processType === 'bpmn'
+          ? 'BPMN 2.0 диаграмма будет сохранена в локальной базе данных'
+          : 'Контекстная диаграмма IDEF0 A0 будет сохранена в локальной базе данных'
+      }
       icon={<PlusIcon size={20} />}
       onClose={onClose}
     >
@@ -131,40 +167,134 @@ export function CreateProcessModal({ onClose, onCreate }: CreateProcessModalProp
         </label>
 
         <div className="field">
-          <span className="field-label">Стартовое наполнение</span>
+          <span className="field-label">Тип диаграммы</span>
           <div className="radio-cards">
-            <label className={`radio-card ${starter === 'chain' ? 'is-active' : ''}`}>
+            <label className={`radio-card ${processType === 'bpmn' ? 'is-active' : ''}`}>
               <input
                 type="radio"
-                name="starter"
-                value="chain"
-                checked={starter === 'chain'}
-                onChange={() => setStarter('chain')}
+                name="processType"
+                value="bpmn"
+                checked={processType === 'bpmn'}
+                onChange={() => setProcessType('bpmn')}
               />
               <span className="radio-card-body">
-                <span className="radio-card-title">Базовая цепочка</span>
+                <span className="radio-card-title">BPMN 2.0</span>
                 <span className="radio-card-text">
-                  Начальное событие → Задача → Конечное событие, уже соединённые потоком.
+                  Процессная диаграмма: события, задачи, шлюзы и потоки. Проверка и анализ CBOK.
                 </span>
               </span>
             </label>
-            <label className={`radio-card ${starter === 'empty' ? 'is-active' : ''}`}>
+            <label className={`radio-card ${processType === 'idef0' ? 'is-active' : ''}`}>
               <input
                 type="radio"
-                name="starter"
-                value="empty"
-                checked={starter === 'empty'}
-                onChange={() => setStarter('empty')}
+                name="processType"
+                value="idef0"
+                checked={processType === 'idef0'}
+                onChange={() => setProcessType('idef0')}
               />
               <span className="radio-card-body">
-                <span className="radio-card-title">Пустая диаграмма</span>
+                <span className="radio-card-title">IDEF0</span>
                 <span className="radio-card-text">
-                  Чистый холст — разместите элементы самостоятельно из палитры.
+                  Контекстная диаграмма A0: функциональный блок и стрелки ICOM (входы, выходы,
+                  управление, механизмы).
                 </span>
               </span>
             </label>
           </div>
         </div>
+
+        {processType === 'bpmn' ? (
+          <div className="field">
+            <span className="field-label">Стартовое наполнение</span>
+            <div className="radio-cards">
+              <label className={`radio-card ${starter === 'chain' ? 'is-active' : ''}`}>
+                <input
+                  type="radio"
+                  name="starter"
+                  value="chain"
+                  checked={starter === 'chain'}
+                  onChange={() => setStarter('chain')}
+                />
+                <span className="radio-card-body">
+                  <span className="radio-card-title">Базовая цепочка</span>
+                  <span className="radio-card-text">
+                    Начальное событие → Задача → Конечное событие, уже соединённые потоком.
+                  </span>
+                </span>
+              </label>
+              <label className={`radio-card ${starter === 'empty' ? 'is-active' : ''}`}>
+                <input
+                  type="radio"
+                  name="starter"
+                  value="empty"
+                  checked={starter === 'empty'}
+                  onChange={() => setStarter('empty')}
+                />
+                <span className="radio-card-body">
+                  <span className="radio-card-title">Пустая диаграмма</span>
+                  <span className="radio-card-text">
+                    Чистый холст — разместите элементы самостоятельно из палитры.
+                  </span>
+                </span>
+              </label>
+            </div>
+          </div>
+        ) : (
+          <div className="field">
+            <span className="field-label">Стрелки контекстной диаграммы A0 (ICOM)</span>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: '12px',
+              }}
+            >
+              <label className="field">
+                <span className="field-label">Входы (Inputs, I)</span>
+                <textarea
+                  className="textarea"
+                  rows={2}
+                  value={inputs}
+                  onChange={(event) => setInputs(event.target.value)}
+                  placeholder="По одному на строку"
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Выходы (Outputs, O)</span>
+                <textarea
+                  className="textarea"
+                  rows={2}
+                  value={outputs}
+                  onChange={(event) => setOutputs(event.target.value)}
+                  placeholder="По одному на строку"
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Управление (Controls, C)</span>
+                <textarea
+                  className="textarea"
+                  rows={2}
+                  value={controls}
+                  onChange={(event) => setControls(event.target.value)}
+                  placeholder="По одному на строку"
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Механизмы (Mechanisms, M)</span>
+                <textarea
+                  className="textarea"
+                  rows={2}
+                  value={mechanisms}
+                  onChange={(event) => setMechanisms(event.target.value)}
+                  placeholder="По одному на строку"
+                />
+              </label>
+            </div>
+            <div className="field-hint">
+              Каждое значение — с новой строки. Ограничений на количество стрелок нет.
+            </div>
+          </div>
+        )}
 
         {error && <div className="form-error">{error}</div>}
 

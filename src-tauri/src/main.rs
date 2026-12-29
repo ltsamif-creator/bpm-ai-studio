@@ -18,6 +18,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use bpm_ai_studio::db;
 use bpm_ai_studio::handlers::convention::ConventionHandlers;
 use bpm_ai_studio::handlers::fca::FcaHandlers;
+use bpm_ai_studio::handlers::idef0::Idef0Handlers;
 use bpm_ai_studio::handlers::kb::KnowledgeHandlers;
 use bpm_ai_studio::handlers::org::OrgHandlers;
 use bpm_ai_studio::handlers::registry::RegistryHandlers;
@@ -127,6 +128,7 @@ async fn main() {
             "/api/processes/:id/content",
             put(api_restore_process_content),
         )
+        .route("/api/processes/:id/idef0", put(api_update_idef0))
         .route("/api/org", get(api_org_get))
         .route("/api/org/units", post(api_org_create_unit))
         .route(
@@ -1149,6 +1151,15 @@ async fn api_restore_process_content(
 ) -> Result<Json<Value>, ApiError> {
     let payload = read_json_body(body).await?;
     RegistryHandlers::restore_content(&state.app_state, &id, payload).map(Json)
+}
+
+async fn api_update_idef0(
+    State(state): State<Arc<AppServerState>>,
+    Path(id): Path<String>,
+    body: axum::body::Body,
+) -> Result<Json<Value>, ApiError> {
+    let payload = read_json_body(body).await?;
+    Idef0Handlers::update_diagram(&state.app_state, &id, payload).map(Json)
 }
 
 async fn api_org_get(State(state): State<Arc<AppServerState>>) -> Result<Json<Value>, ApiError> {

@@ -302,11 +302,32 @@ impl RegistryHandlers {
             )));
         }
 
+        let idef0_json: Option<Option<String>> = conn
+            .query_row(
+                "SELECT idef0_json FROM diagrams WHERE id = ?1 AND type = 'idef0'",
+                params![diagram_id],
+                |row| row.get(0),
+            )
+            .optional()?;
         let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "UPDATE diagrams SET name = ?1, updated_at = ?2 WHERE id = ?3",
-            params![name, now, diagram_id],
-        )?;
+        match idef0_json
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        {
+            Some(Value::Object(mut doc)) => {
+                doc.insert("name".to_string(), json!(name));
+                conn.execute(
+                    "UPDATE diagrams SET name = ?1, idef0_json = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![name, Value::Object(doc).to_string(), now, diagram_id],
+                )?;
+            }
+            _ => {
+                conn.execute(
+                    "UPDATE diagrams SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![name, now, diagram_id],
+                )?;
+            }
+        }
         info!("registry.rename: diagramId={} name='{}'", diagram_id, name);
 
         Ok(json!({

@@ -11,18 +11,19 @@ import KnowledgePanel from './components/KnowledgePanel';
 import ProcessRegistry from './components/ProcessRegistry';
 import OrgStructure from './components/OrgStructure';
 import FcaPanel from './components/FcaPanel';
-import Idef0Panel from './components/Idef0Panel';
+import Idef0Canvas, { Idef0Inspector, Idef0Legend } from './components/Idef0Canvas';
 import ConventionsPage from './components/ConventionsPage';
 import ResultsDrawer, { type ResultsTab } from './components/ResultsDrawer';
-import { BoxIcon } from './components/icons';
 import {
   ConnectModal,
   CreateProcessModal,
   ImportProcessModal,
   TemplatesModal,
+  type CreateProcessOptions,
 } from './components/Modals';
 import type {
   AnalysisResult,
+  Idef0Document,
   TemplateInfo,
   ToastMessage,
   ValidationIssue,
@@ -51,7 +52,7 @@ import {
   XIcon,
 } from './components/icons';
 
-type ViewMode = 'canvas' | 'knowledge' | 'registry' | 'org' | 'fca' | 'idef0' | 'convention';
+type ViewMode = 'canvas' | 'knowledge' | 'registry' | 'org' | 'fca' | 'convention';
 type ModalKind = 'create' | 'import' | 'templates' | 'connect' | null;
 
 interface PendingConnect {
@@ -195,6 +196,41 @@ function normalizeFlows(raw: unknown): DiagramFlow[] {
   return result;
 }
 
+function normalizeIdef0Strings(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .filter((item) => item.length > 0);
+}
+
+function normalizeIdef0(raw: unknown, fallbackName: string): Idef0Document {
+  let data: Record<string, unknown> = {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      data = {};
+    }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    data = { ...(raw as Record<string, unknown>) };
+  }
+  const name =
+    typeof data.name === 'string' && data.name.trim() ? data.name.trim() : fallbackName;
+  const type = typeof data.type === 'string' && data.type.trim() ? data.type.trim() : 'A0';
+  return {
+    ...data,
+    name,
+    type,
+    inputs: normalizeIdef0Strings(data.inputs),
+    outputs: normalizeIdef0Strings(data.outputs),
+    controls: normalizeIdef0Strings(data.controls),
+    mechanisms: normalizeIdef0Strings(data.mechanisms),
+  };
+}
+
 function normalizeIssues(raw: unknown): ValidationIssue[] {
   if (!Array.isArray(raw)) return [];
   const issues: ValidationIssue[] = [];
@@ -298,9 +334,12 @@ export default function App() {
     diagramId,
     processId,
     name,
+    diagramType,
     elements,
     flows,
+    idef0,
     setDiagram,
+    setIdef0,
     setContent,
     addElement,
     updateElement,
@@ -523,12 +562,17 @@ export default function App() {
       const res = await call('process.open', { diagramId: id });
       if (!res.ok || !res.data) return false;
       const data = res.data;
+      const openedType = typeof data.type === 'string' && data.type ? data.type : 'bpmn';
+      const openedName =
+        typeof data.name === 'string' && data.name ? data.name : 'Процесс';
       setDiagram(
         typeof data.diagramId === 'string' && data.diagramId ? data.diagramId : id,
         typeof data.processId === 'string' ? data.processId : '',
-        typeof data.name === 'string' && data.name ? data.name : 'Процесс',
+        openedName,
         normalizeElements(data.elements),
-        normalizeFlows(data.flows)
+        normalizeFlows(data.flows),
+        openedType,
+        openedType === 'idef0' ? normalizeIdef0(data.idef0Json, openedName) : null
       );
       setSelectedElementIds([]);
       setSelectedFlowId(null);
@@ -605,12 +649,17 @@ export default function App() {
       const res = await mcpClient.callTool<any>('process.open', { diagramId });
       if (res.success && res.data) {
         const data = res.data;
+        const openedType = typeof data.type === 'string' && data.type ? data.type : 'bpmn';
+        const openedName =
+          typeof data.name === 'string' && data.name ? data.name : 'Процесс';
         setDiagram(
           typeof data.diagramId === 'string' && data.diagramId ? data.diagramId : diagramId,
           typeof data.processId === 'string' ? data.processId : '',
-          typeof data.name === 'string' && data.name ? data.name : 'Процесс',
+          openedName,
           normalizeElements(data.elements),
-          normalizeFlows(data.flows)
+          normalizeFlows(data.flows),
+          openedType,
+          openedType === 'idef0' ? normalizeIdef0(data.idef0Json, openedName) : null
         );
       } else {
         clearDiagram();
@@ -712,21 +761,57 @@ export default function App() {
   );
 
   const handleCreateProcess = useCallback(
-    async (procName: string, starter: 'chain' | 'empty'): Promise<boolean> => {
-      const res = await call('process.create', { name: procName });
+    async (procName: string, options: CreateProcessOptions): Promise<boolean> => {
+      if (options.type === 'idef0') {
+        const res = await call('process.create', {
+          name: procName,
+          type: 'idef0',
+          inputs: options.inputs,
+          outputs: options.outputs,
+          controls: options.controls,
+          mechanisms: options.mechanisms,
+        });
+        const newDiagramId = typeof res.data?.diagramId === 'string' ? res.data.diagramId : '';
+        if (!res.ok || !newDiagramId) return false;
+        const newProcessId = typeof res.data?.processId === 'string' ? res.data.processId : '';
+        const idef0Doc = normalizeIdef0(res.data?.idef0Json, procName);
+        const docName = idef0Doc.name || procName;
+
+        setDiagram(newDiagramId, newProcessId, docName, [], [], 'idef0', idef0Doc);
+        setSelectedElementIds([]);
+        setSelectedFlowId(null);
+        setConnectSourceId(null);
+        setPendingConnect(null);
+        setValidation(null);
+        setAnalysis(null);
+        setStale(false);
+        setResultsOpen(false);
+        setTool('select');
+        setViewMode('canvas');
+        resetHistory();
+        pushToast(
+          'success',
+          `IDEF0-диаграмма «${docName}» создана и сохранена локально`,
+          'Готово'
+        );
+        void refreshReferenceData();
+        return true;
+      }
+
+      const res = await call('process.create', { name: procName, type: 'bpmn' });
       const newDiagramId = typeof res.data?.diagramId === 'string' ? res.data.diagramId : '';
       if (!res.ok || !newDiagramId) return false;
       const newProcessId = typeof res.data?.processId === 'string' ? res.data.processId : '';
 
       let newElements: DiagramElement[] = [];
       let newFlows: DiagramFlow[] = [];
-      if (starter === 'chain') {
+      if (options.starter === 'chain') {
         const seeded = await seedStarterChain(newDiagramId);
         newElements = seeded.elements;
         newFlows = seeded.flows;
       }
 
-      setDiagram(newDiagramId, newProcessId, procName, newElements, newFlows);
+      setDiagram(newDiagramId, newProcessId, procName, newElements, newFlows, 'bpmn', null);
       const taskElement = newElements.find((el) => el.elementType === 'task') || newElements[0];
       setSelectedElementIds(taskElement ? [taskElement.id] : []);
       setSelectedFlowId(null);
@@ -746,8 +831,37 @@ export default function App() {
     [call, seedStarterChain, setDiagram, resetHistory, pushToast, refreshReferenceData]
   );
 
+  const handleSaveIdef0 = useCallback(
+    async (next: Idef0Document): Promise<boolean> => {
+      if (!diagramId) return false;
+      try {
+        const result = await apiClient.saveIdef0(diagramId, {
+          name: next.name,
+          inputs: next.inputs,
+          outputs: next.outputs,
+          controls: next.controls,
+          mechanisms: next.mechanisms,
+        });
+        const saved = normalizeIdef0(result.idef0Json, result.name || next.name);
+        const savedName = result.name || saved.name;
+        setIdef0(saved, savedName);
+        pushToast('success', result.message || 'IDEF0-диаграмма сохранена', 'IDEF0');
+        void refreshReferenceData();
+        return true;
+      } catch (error) {
+        pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Неизвестная ошибка',
+          'IDEF0'
+        );
+        return false;
+      }
+    },
+    [diagramId, setIdef0, pushToast, refreshReferenceData]
+  );
+
   const handleSeedStarter = useCallback(async () => {
-    if (!diagramId) return;
+    if (!diagramId || diagramType !== 'bpmn') return;
     const snapshot = captureSnapshot();
     const seeded = await seedStarterChain(diagramId);
     if (seeded.elements.length === 0) return;
@@ -761,7 +875,16 @@ export default function App() {
     pushHistory('Базовая цепочка', snapshot);
     requestAnimationFrame(() => canvasRef.current?.fitToContent());
     pushToast('success', 'Базовая цепочка «Начало → Задача → Конец» добавлена на холст');
-  }, [diagramId, captureSnapshot, seedStarterChain, addElement, addFlow, pushHistory, pushToast]);
+  }, [
+    diagramId,
+    diagramType,
+    captureSnapshot,
+    seedStarterChain,
+    addElement,
+    addFlow,
+    pushHistory,
+    pushToast,
+  ]);
 
   /* ------------------------------- Импорт XML ----------------------------- */
 
@@ -1171,6 +1294,14 @@ export default function App() {
 
   const handleValidate = useCallback(async (): Promise<ValidationResult | null> => {
     if (!diagramId) return null;
+    if (diagramType !== 'bpmn') {
+      pushToast(
+        'info',
+        'Статическая проверка BPMN доступна только для диаграмм BPMN 2.0',
+        'Проверка'
+      );
+      return null;
+    }
     const res = await call('process.validate', { diagramId, severity: 'all' });
     if (!res.ok) return null;
     const data = res.data || {};
@@ -1207,10 +1338,18 @@ export default function App() {
       );
     }
     return result;
-  }, [diagramId, call, pushToast]);
+  }, [diagramId, diagramType, call, pushToast]);
 
   const handleAnalyze = useCallback(async () => {
     if (!diagramId) return;
+    if (diagramType !== 'bpmn') {
+      pushToast(
+        'info',
+        'Анализ BPM CBOK доступен только для диаграмм BPMN 2.0',
+        'Анализ CBOK'
+      );
+      return;
+    }
     const res = await call('process.analyze', { diagramId, depth: 'full' });
     if (!res.ok) return;
     const data = res.data || {};
@@ -1230,7 +1369,7 @@ export default function App() {
       `Узких мест: ${result.bottlenecks.length}, вопросов: ${result.questions.length}, предложений: ${result.suggestions.length}`,
       'Анализ BPM CBOK'
     );
-  }, [diagramId, call, pushToast]);
+  }, [diagramId, diagramType, call, pushToast]);
 
   const handleFocusElement = useCallback(
     (id: string) => {
@@ -1253,6 +1392,14 @@ export default function App() {
 
   const handleExportXml = useCallback(async () => {
     if (!diagramId) return;
+    if (diagramType !== 'bpmn') {
+      pushToast(
+        'info',
+        'Экспорт BPMN 2.0 XML доступен только для диаграмм BPMN 2.0',
+        'Экспорт'
+      );
+      return;
+    }
     const res = await call('process.export_xml', { diagramId });
     if (!res.ok) return;
     const xml = typeof res.data?.xml === 'string' ? res.data.xml : '';
@@ -1271,7 +1418,7 @@ export default function App() {
     link.remove();
     URL.revokeObjectURL(url);
     pushToast('success', `Файл ${safeName}.bpmn сохранён в загрузки`, 'Экспорт BPMN 2.0');
-  }, [diagramId, name, call, pushToast]);
+  }, [diagramId, diagramType, name, call, pushToast]);
 
   /* --------------------------- Горячие клавиши ---------------------------- */
 
@@ -1375,6 +1522,10 @@ export default function App() {
 
   /* -------------------------------- Render -------------------------------- */
 
+  const isIdef0 = diagramType === 'idef0';
+  const idef0Document = isIdef0
+    ? idef0 ?? normalizeIdef0(null, name || 'Функция')
+    : null;
   const selectedElements = elements.filter((element) => selectedElementIds.includes(element.id));
   const selectedLabel =
     selectedElements.length > 1
@@ -1394,7 +1545,7 @@ export default function App() {
           </span>
           <div className="brand-text">
             <div className="brand-title">BPM AI Studio</div>
-            <div className="brand-subtitle">BPMN 2.0 · BPM CBOK · локальный ИИ-контур</div>
+            <div className="brand-subtitle">BPMN 2.0 · IDEF0 · BPM CBOK · локальный ИИ-контур</div>
           </div>
         </div>
 
@@ -1421,7 +1572,7 @@ export default function App() {
             className="btn btn-primary btn-sm"
             onClick={() => setModal('create')}
             disabled={!isConnected || isBusy}
-            title="Создать новый BPMN-процесс"
+            title="Создать новый процесс: BPMN 2.0 или IDEF0"
           >
             <PlusIcon size={15} />
             Создать
@@ -1440,8 +1591,12 @@ export default function App() {
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={openTemplatesModal}
-            disabled={!isConnected || isBusy}
-            title="Шаблоны процессов: SCOR, APQC PCF, Портер, SIPOC, O2C, P2P"
+            disabled={!isConnected || isBusy || diagramType === 'idef0'}
+            title={
+              diagramType === 'idef0'
+                ? 'Шаблоны BPMN доступны для BPMN-процессов'
+                : 'Шаблоны процессов: SCOR, APQC PCF, Портер, SIPOC, O2C, P2P'
+            }
           >
             <LayersIcon size={15} />
             Шаблоны
@@ -1455,7 +1610,12 @@ export default function App() {
             onClick={() => {
               void handleUndo();
             }}
-            disabled={!diagramId || historyState.undoCount === 0 || viewMode !== 'canvas'}
+            disabled={
+              !diagramId ||
+              historyState.undoCount === 0 ||
+              viewMode !== 'canvas' ||
+              diagramType !== 'bpmn'
+            }
             title={
               historyState.undoCount > 0
                 ? `Отменить: ${historyState.undoLabel} (Ctrl+Z). В истории: ${historyState.undoCount}`
@@ -1471,7 +1631,12 @@ export default function App() {
             onClick={() => {
               void handleRedo();
             }}
-            disabled={!diagramId || historyState.redoCount === 0 || viewMode !== 'canvas'}
+            disabled={
+              !diagramId ||
+              historyState.redoCount === 0 ||
+              viewMode !== 'canvas' ||
+              diagramType !== 'bpmn'
+            }
             title={
               historyState.redoCount > 0
                 ? `Повторить: ${historyState.redoLabel} (Ctrl+Y)`
@@ -1490,8 +1655,12 @@ export default function App() {
             onClick={() => {
               void handleValidate();
             }}
-            disabled={!diagramId || isBusy || viewMode !== 'canvas'}
-            title="Статическая проверка диаграммы BPMN"
+            disabled={!diagramId || isBusy || viewMode !== 'canvas' || diagramType !== 'bpmn'}
+            title={
+              diagramType === 'idef0'
+                ? 'Статическая проверка доступна только для BPMN 2.0'
+                : 'Статическая проверка диаграммы BPMN'
+            }
           >
             <CheckCircleIcon size={15} />
             Проверка
@@ -1502,8 +1671,12 @@ export default function App() {
             onClick={() => {
               void handleAnalyze();
             }}
-            disabled={!diagramId || isBusy || viewMode !== 'canvas'}
-            title="Анализ процесса по методологии BPM CBOK"
+            disabled={!diagramId || isBusy || viewMode !== 'canvas' || diagramType !== 'bpmn'}
+            title={
+              diagramType === 'idef0'
+                ? 'Анализ CBOK доступен только для BPMN 2.0'
+                : 'Анализ процесса по методологии BPM CBOK'
+            }
           >
             <SparklesIcon size={15} />
             Анализ CBOK
@@ -1514,8 +1687,12 @@ export default function App() {
             onClick={() => {
               void handleExportXml();
             }}
-            disabled={!diagramId || isBusy}
-            title="Экспорт диаграммы в BPMN 2.0 XML"
+            disabled={!diagramId || isBusy || diagramType !== 'bpmn'}
+            title={
+              diagramType === 'idef0'
+                ? 'Экспорт BPMN 2.0 XML доступен только для BPMN-диаграмм'
+                : 'Экспорт диаграммы в BPMN 2.0 XML'
+            }
           >
             <DownloadIcon size={15} />
             Экспорт XML
@@ -1565,15 +1742,6 @@ export default function App() {
           </button>
           <button
             type="button"
-            className={`app-nav-tab ${viewMode === 'idef0' ? 'is-active' : ''}`}
-            onClick={() => setViewMode('idef0')}
-            title="IDEF0 - контекстные диаграммы и декомпозиция (BPM CBOK глава 4)"
-          >
-            <BoxIcon size={15} />
-            IDEF0
-          </button>
-          <button
-            type="button"
             className={`app-nav-tab ${viewMode === 'convention' ? 'is-active' : ''}`}
             onClick={() => setViewMode('convention')}
             title="Соглашение о моделировании: правила именования, нотации, структуры, ФСА и инварианты"
@@ -1611,6 +1779,7 @@ export default function App() {
               {processes.map((process) => (
                 <option key={process.diagramId} value={process.diagramId}>
                   {process.name}
+                  {process.type === 'idef0' ? ' · IDEF0' : ''}
                 </option>
               ))}
             </select>
@@ -1645,23 +1814,6 @@ export default function App() {
             onOpenOrg={() => setViewMode('org')}
             onNotify={pushToast}
           />
-          <Idef0Panel
-            currentDiagramId={diagramId}
-            refreshKey={dataVersion}
-            onOpenProcess={handleOpenProcess}
-            onOpenBpmn={() => setViewMode('canvas')}
-            onNotify={(kind, message, title) => pushToast(kind, message, title)}
-          />
-        </div>
-      ) : viewMode === 'idef0' ? (
-        <div className="app-body view-body">
-          <Idef0Panel
-            currentDiagramId={diagramId}
-            refreshKey={dataVersion}
-            onOpenProcess={handleOpenProcess}
-            onOpenBpmn={() => setViewMode('canvas')}
-            onNotify={pushToast}
-          />
         </div>
       ) : viewMode === 'convention' ? (
         <div className="app-body view-body">
@@ -1670,52 +1822,64 @@ export default function App() {
       ) : (
         <div className="app-body editor-layout">
           <aside className="sidebar palette-sidebar">
-            <Toolbar disabled={!diagramId} onAddElement={handlePaletteAdd} />
+            {isIdef0 && diagramId ? (
+              <Idef0Legend />
+            ) : (
+              <Toolbar disabled={!diagramId} onAddElement={handlePaletteAdd} />
+            )}
           </aside>
 
           <main className="workspace">
             {diagramId ? (
-              <>
-                <Canvas
-                  ref={canvasRef}
-                  elements={elements}
-                  flows={flows}
+              isIdef0 && idef0Document ? (
+                <Idef0Canvas
+                  document={idef0Document}
                   diagramId={diagramId}
-                  tool={tool}
-                  selectedElementIds={selectedElementIds}
-                  selectedFlowId={selectedFlowId}
-                  connectSourceId={connectSourceId}
-                  onToolChange={handleToolChange}
-                  onSelectElement={handleSelectElement}
-                  onSelectElements={handleSelectElements}
-                  onSelectFlow={handleSelectFlow}
-                  onMoveElements={handleMoveElements}
-                  onResizeElement={handleResizeElement}
-                  onDropElement={handleDropElement}
-                  onConnectPick={handleConnectPick}
-                  onCancelConnect={() => setConnectSourceId(null)}
+                  diagramName={name}
                 />
-
-                {resultsOpen && (
-                  <ResultsDrawer
-                    tab={resultsTab}
-                    onTabChange={setResultsTab}
-                    onClose={() => setResultsOpen(false)}
-                    validation={validation}
-                    analysis={analysis}
-                    hasDiagram={Boolean(diagramId)}
-                    isBusy={isBusy}
-                    stale={stale}
-                    onRunValidation={() => {
-                      void handleValidate();
-                    }}
-                    onRunAnalysis={() => {
-                      void handleAnalyze();
-                    }}
-                    onFocusElement={handleFocusElement}
+              ) : (
+                <>
+                  <Canvas
+                    ref={canvasRef}
+                    elements={elements}
+                    flows={flows}
+                    diagramId={diagramId}
+                    tool={tool}
+                    selectedElementIds={selectedElementIds}
+                    selectedFlowId={selectedFlowId}
+                    connectSourceId={connectSourceId}
+                    onToolChange={handleToolChange}
+                    onSelectElement={handleSelectElement}
+                    onSelectElements={handleSelectElements}
+                    onSelectFlow={handleSelectFlow}
+                    onMoveElements={handleMoveElements}
+                    onResizeElement={handleResizeElement}
+                    onDropElement={handleDropElement}
+                    onConnectPick={handleConnectPick}
+                    onCancelConnect={() => setConnectSourceId(null)}
                   />
-                )}
-              </>
+
+                  {resultsOpen && (
+                    <ResultsDrawer
+                      tab={resultsTab}
+                      onTabChange={setResultsTab}
+                      onClose={() => setResultsOpen(false)}
+                      validation={validation}
+                      analysis={analysis}
+                      hasDiagram={Boolean(diagramId)}
+                      isBusy={isBusy}
+                      stale={stale}
+                      onRunValidation={() => {
+                        void handleValidate();
+                      }}
+                      onRunAnalysis={() => {
+                        void handleAnalyze();
+                      }}
+                      onFocusElement={handleFocusElement}
+                    />
+                  )}
+                </>
+              )
             ) : (
               <EmptyWorkspace
                 connected={isConnected}
@@ -1732,33 +1896,42 @@ export default function App() {
           </main>
 
           <aside className="sidebar properties-sidebar">
-            <PropertiesPanel
-              diagramName={name}
-              diagramId={diagramId}
-              elements={elements}
-              flows={flows}
-              selectedElementIds={selectedElementIds}
-              selectedFlowId={selectedFlowId}
-              validation={validation}
-              analysis={analysis}
-              orgPositions={orgPositions}
-              processes={processes}
-              onUpdateElement={handleUpdateElement}
-              onDeleteElement={(element) => {
-                void handleDeleteElement(element);
-              }}
-              onDeleteElements={(targets) => {
-                void handleDeleteElements(targets);
-              }}
-              onDuplicateElement={(element) => {
-                void handleDuplicateElement(element);
-              }}
-              onSelectElement={handleSelectElement}
-              onSelectFlow={handleSelectFlow}
-              onSeedStarter={() => {
-                void handleSeedStarter();
-              }}
-            />
+            {isIdef0 && diagramId && idef0Document ? (
+              <Idef0Inspector
+                document={idef0Document}
+                diagramId={diagramId}
+                diagramName={name}
+                onSave={handleSaveIdef0}
+              />
+            ) : (
+              <PropertiesPanel
+                diagramName={name}
+                diagramId={diagramId}
+                elements={elements}
+                flows={flows}
+                selectedElementIds={selectedElementIds}
+                selectedFlowId={selectedFlowId}
+                validation={validation}
+                analysis={analysis}
+                orgPositions={orgPositions}
+                processes={processes}
+                onUpdateElement={handleUpdateElement}
+                onDeleteElement={(element) => {
+                  void handleDeleteElement(element);
+                }}
+                onDeleteElements={(targets) => {
+                  void handleDeleteElements(targets);
+                }}
+                onDuplicateElement={(element) => {
+                  void handleDuplicateElement(element);
+                }}
+                onSelectElement={handleSelectElement}
+                onSelectFlow={handleSelectFlow}
+                onSeedStarter={() => {
+                  void handleSeedStarter();
+                }}
+              />
+            )}
           </aside>
         </div>
       )}
@@ -1769,10 +1942,11 @@ export default function App() {
           isChecking={isChecking}
           diagramName={name}
           diagramId={diagramId}
+          diagramType={diagramType}
           elementCount={elements.length}
           flowCount={flows.length}
-          selectedLabel={selectedLabel}
-          stale={stale && Boolean(validation || analysis)}
+          selectedLabel={isIdef0 ? null : selectedLabel}
+          stale={!isIdef0 && stale && Boolean(validation || analysis)}
           onRecheck={() => {
             void checkConnection();
           }}
@@ -1880,9 +2054,9 @@ function EmptyWorkspace({
         </div>
         <h1 className="welcome-title">Проектируйте процессы, понятные людям и ИИ-агентам</h1>
         <p className="welcome-text">
-          BPM AI Studio объединяет визуальный редактор BPMN 2.0, методологию BPM CBOK и встроенный
-          MCP-сервер. Нарисуйте процесс, проверьте его на ошибки, получите узкие места и уточняющие
-          вопросы — всё локально, без облака.
+          BPM AI Studio объединяет визуальный редактор BPMN 2.0 и IDEF0, методологию BPM CBOK и
+          встроенный MCP-сервер. Создайте процесс нужного типа, проверьте его на ошибки, получите
+          узкие места и уточняющие вопросы — всё локально, без облака.
         </p>
 
           <div className="welcome-actions">
@@ -1929,10 +2103,10 @@ function EmptyWorkspace({
             <span className="welcome-feature-icon indigo">
               <LayersIcon size={19} />
             </span>
-            <div className="welcome-feature-title">Визуальный BPMN 2.0</div>
+            <div className="welcome-feature-title">Визуальный BPMN 2.0 и IDEF0</div>
             <div className="welcome-feature-text">
-              События, задачи, шлюзы, пулы и дорожки. Соединяйте элементы потоками, меняйте размер
-              и масштабируйте холст.
+              BPMN: события, задачи, шлюзы, пулы и дорожки. IDEF0: контекстная диаграмма A0 со
+              стрелками ICOM. Тип диаграммы выбирается при создании процесса.
             </div>
           </div>
           <div className="welcome-feature">
@@ -1951,7 +2125,7 @@ function EmptyWorkspace({
             </span>
             <div className="welcome-feature-title">MCP для ваших агентов</div>
             <div className="welcome-feature-text">
-              22 инструмента на <code>{MCP_DISPLAY_ENDPOINT}</code>: подключайте Claude, Cursor,
+              33 инструмента на <code>{MCP_DISPLAY_ENDPOINT}</code>: подключайте Claude, Cursor,
               OpenCode или собственного агента.
             </div>
           </div>
@@ -1974,7 +2148,8 @@ function EmptyWorkspace({
             <button type="button" className="link-btn" onClick={onKnowledge}>
               базу знаний BPM CBOK
             </button>{' '}
-            — 9 статей с правилами моделирования, анализа и инициативой «Неутомимый аналитик».
+            — 13 статей с правилами моделирования, анализа, ФСА и инициативой «Неутомимый
+            аналитик».
           </span>
         </div>
       </div>

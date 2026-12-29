@@ -6,6 +6,7 @@ interface StatusBarProps {
   isChecking: boolean;
   diagramName: string;
   diagramId: string | null;
+  diagramType?: string;
   elementCount: number;
   flowCount: number;
   selectedLabel?: string | null;
@@ -18,6 +19,7 @@ export default function StatusBar({
   isChecking,
   diagramName,
   diagramId,
+  diagramType = 'bpmn',
   elementCount,
   flowCount,
   selectedLabel,
@@ -53,12 +55,20 @@ export default function StatusBar({
             <span className="status-value">{diagramName || 'Без названия'}</span>
           </div>
           <span className="status-sep" />
-          <div className="status-item">
-            Элементов: <strong>{elementCount}</strong>
-          </div>
-          <div className="status-item">
-            Потоков: <strong>{flowCount}</strong>
-          </div>
+          {diagramType === 'idef0' ? (
+            <div className="status-item">
+              Тип: <strong>IDEF0 · A0</strong>
+            </div>
+          ) : (
+            <>
+              <div className="status-item">
+                Элементов: <strong>{elementCount}</strong>
+              </div>
+              <div className="status-item">
+                Потоков: <strong>{flowCount}</strong>
+              </div>
+            </>
+          )}
           {selectedLabel && (
             <>
               <span className="status-sep" />

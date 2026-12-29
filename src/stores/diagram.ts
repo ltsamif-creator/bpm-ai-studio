@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import type { Idef0Document } from '../types';
 
 export interface DiagramElement {
   id: string;
@@ -26,8 +27,10 @@ export interface DiagramState {
   diagramId: string | null;
   processId: string | null;
   name: string;
+  diagramType: string;
   elements: DiagramElement[];
   flows: DiagramFlow[];
+  idef0: Idef0Document | null;
   isLoading: boolean;
   error: string | null;
 
@@ -36,8 +39,11 @@ export interface DiagramState {
     processId: string,
     name: string,
     elements: DiagramElement[],
-    flows: DiagramFlow[]
+    flows: DiagramFlow[],
+    diagramType?: string,
+    idef0?: Idef0Document | null
   ) => void;
+  setIdef0: (document: Idef0Document, name?: string) => void;
   setContent: (elements: DiagramElement[], flows: DiagramFlow[]) => void;
   addElement: (element: DiagramElement) => void;
   updateElement: (id: string, patch: Partial<DiagramElement>) => void;
@@ -55,20 +61,31 @@ export const useDiagramStore = create<DiagramState>()(
       diagramId: null,
       processId: null,
       name: '',
+      diagramType: 'bpmn',
       elements: [],
       flows: [],
+      idef0: null,
       isLoading: false,
       error: null,
 
-      setDiagram: (diagramId, processId, name, elements, flows) =>
+      setDiagram: (diagramId, processId, name, elements, flows, diagramType, idef0) =>
         set({
           diagramId,
           processId,
           name,
+          diagramType: diagramType === 'idef0' ? 'idef0' : 'bpmn',
           elements,
           flows,
+          idef0: diagramType === 'idef0' ? idef0 ?? null : null,
           error: null,
         }),
+
+      setIdef0: (document, name) =>
+        set((state) => ({
+          idef0: document,
+          name: name ?? state.name,
+          diagramType: 'idef0',
+        })),
 
       setContent: (elements, flows) => set({ elements, flows }),
 
@@ -103,8 +120,10 @@ export const useDiagramStore = create<DiagramState>()(
           diagramId: null,
           processId: null,
           name: '',
+          diagramType: 'bpmn',
           elements: [],
           flows: [],
+          idef0: null,
           error: null,
         }),
     }),

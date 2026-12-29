@@ -9,9 +9,61 @@ use uuid::Uuid;
 
 pub struct ProcessHandlers;
 
+fn parse_idef0_json(raw: Option<String>) -> Value {
+    raw.and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn parse_icom_list(args: &Value, key: &str) -> Result<Vec<String>, Value> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut result = Vec::with_capacity(items.len());
+            for item in items {
+                let text = item.as_str().ok_or_else(|| {
+                    json!({
+                        "code": -32602,
+                        "message": format!("Field '{}' must contain only strings", key)
+                    })
+                })?;
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    result.push(trimmed.to_string());
+                }
+            }
+            Ok(result)
+        }
+        Some(_) => Err(json!({
+            "code": -32602,
+            "message": format!("Field '{}' must be an array of strings", key)
+        })),
+    }
+}
+
 impl ProcessHandlers {
-    /// Создать новый пустой BPMN 2.0 процесс
+    /// Создать новый процесс: BPMN 2.0 (по умолчанию) или IDEF0 (контекстная диаграмма A0).
     pub async fn create(state: &AppState, args: Value) -> Result<Value, Value> {
+        let process_type = args
+            .get("type")
+            .and_then(Value::as_str)
+            .map(|value| value.trim().to_lowercase())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "bpmn".to_string());
+
+        match process_type.as_str() {
+            "bpmn" => Self::create_bpmn(state, args).await,
+            "idef0" => Self::create_idef0(state, args).await,
+            other => Err(json!({
+                "code": -32602,
+                "message": format!(
+                    "Unsupported process type '{}': expected 'bpmn' or 'idef0'",
+                    other
+                )
+            })),
+        }
+    }
+
+    async fn create_bpmn(state: &AppState, args: Value) -> Result<Value, Value> {
         let bpmn_xml = args.get("bpmn_xml").and_then(|v| v.as_str());
 
         // Если передан готовый BPMN XML — разбираем его заранее, чтобы не создавать
@@ -89,10 +141,115 @@ impl ProcessHandlers {
             "processId": process_id,
             "diagramId": diagram_id,
             "name": name,
+            "type": "bpmn",
             "xml": xml,
             "elementCount": element_count,
             "flowCount": flow_count,
             "message": format!("Процесс '{}' создан", name)
+        }))
+    }
+
+    async fn create_idef0(state: &AppState, args: Value) -> Result<Value, Value> {
+        if args
+            .get("bpmn_xml")
+            .and_then(Value::as_str)
+            .is_some_and(|xml| !xml.trim().is_empty())
+        {
+            return Err(json!({
+                "code": -32602,
+                "message": "'bpmn_xml' cannot be used with process type 'idef0'"
+            }));
+        }
+
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| "Новый процесс".to_string());
+
+        let inputs = parse_icom_list(&args, "inputs")?;
+        let outputs = parse_icom_list(&args, "outputs")?;
+        let controls = parse_icom_list(&args, "controls")?;
+        let mechanisms = parse_icom_list(&args, "mechanisms")?;
+
+        let process_id = Uuid::new_v4().to_string();
+        let diagram_id = Uuid::new_v4().to_string();
+        let function_id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let idef0_doc = json!({
+            "functionId": function_id,
+            "name": name,
+            "type": "A0",
+            "inputs": inputs,
+            "outputs": outputs,
+            "controls": controls,
+            "mechanisms": mechanisms
+        });
+        let idef0_json = serde_json::to_string(&idef0_doc).map_err(
+            |error| json!({ "code": -32603, "message": format!("Serialization error: {}", error) }),
+        )?;
+
+        let mut conn = state
+            .db
+            .lock()
+            .map_err(|_| json!({ "code": -32603, "message": "Database lock poisoned" }))?;
+        let tx = conn.transaction().map_err(
+            |error| json!({ "code": -32603, "message": format!("Transaction error: {}", error) }),
+        )?;
+
+        tx.execute(
+            "INSERT INTO projects (id, name, path, skills_dir, methodology_file, lifecycle_stage, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                process_id,
+                name,
+                "",
+                None::<String>,
+                None::<String>,
+                "strategy_alignment",
+                now,
+                now
+            ],
+        )
+        .map_err(|error| json!({ "code": -32603, "message": format!("Failed to insert project: {}", error) }))?;
+
+        tx.execute(
+            "INSERT INTO diagrams (id, project_id, name, type, bpmn_xml, idef0_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                diagram_id,
+                process_id,
+                name,
+                "idef0",
+                None::<String>,
+                idef0_json,
+                now,
+                now
+            ],
+        )
+        .map_err(|error| json!({ "code": -32603, "message": format!("Failed to insert diagram: {}", error) }))?;
+
+        tx.commit().map_err(
+            |error| json!({ "code": -32603, "message": format!("Commit error: {}", error) }),
+        )?;
+
+        info!(
+            "process.create (idef0): processId={} diagramId={} name='{}'",
+            process_id, diagram_id, name
+        );
+
+        Ok(json!({
+            "processId": process_id,
+            "diagramId": diagram_id,
+            "name": name,
+            "type": "idef0",
+            "idef0Json": idef0_doc,
+            "elementCount": 0,
+            "flowCount": 0,
+            "message": format!("IDEF0-диаграмма '{}' создана", name)
         }))
     }
 
@@ -143,7 +300,7 @@ impl ProcessHandlers {
                         "name": name,
                         "type": dtype,
                         "bpmnXml": bpmn_xml,
-                        "idef0Json": idef0_json,
+                        "idef0Json": parse_idef0_json(idef0_json),
                         "elements": elements,
                         "flows": flows,
                         "createdAt": created_at,
@@ -192,7 +349,7 @@ impl ProcessHandlers {
                     "name": name,
                     "type": dtype,
                     "bpmnXml": bpmn_xml,
-                    "idef0Json": idef0_json,
+                    "idef0Json": parse_idef0_json(idef0_json),
                     "elements": elements,
                     "flows": flows,
                     "createdAt": created_at,

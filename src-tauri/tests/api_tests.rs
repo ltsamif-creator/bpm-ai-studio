@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use bpm_ai_studio::db;
 use bpm_ai_studio::handlers::convention::ConventionHandlers;
 use bpm_ai_studio::handlers::fca::FcaHandlers;
+use bpm_ai_studio::handlers::idef0::Idef0Handlers;
 use bpm_ai_studio::handlers::kb::KnowledgeHandlers;
 use bpm_ai_studio::handlers::org::OrgHandlers;
 use bpm_ai_studio::handlers::process::ProcessHandlers;
@@ -1326,4 +1327,159 @@ async fn modeling_convention_get_presets_update_and_validation() {
     let bad = ConventionHandlers::update(&state, json!({ "params": bad_params }))
         .expect_err("invalid regex must fail");
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn process_create_idef0_a0_update_and_registry() {
+    let state = make_state().await;
+
+    // 1. Создание IDEF0-процесса через process.create (реальный проект + диаграмма A0)
+    let created = ProcessHandlers::dispatch(
+        &state,
+        "process.create",
+        json!({
+            "name": "Обработать заявку",
+            "type": "idef0",
+            "inputs": ["Заявка клиента"],
+            "outputs": ["Согласованный договор"],
+            "controls": ["Регламент продаж", " "],
+            "mechanisms": ["CRM", "Менеджер"]
+        }),
+    )
+    .await;
+    assert_eq!(created["type"], "idef0");
+    let diagram_id = created["diagramId"]
+        .as_str()
+        .expect("diagramId")
+        .to_string();
+    let process_id = created["processId"]
+        .as_str()
+        .expect("processId")
+        .to_string();
+    assert_eq!(created["idef0Json"]["type"], "A0");
+    assert_eq!(created["idef0Json"]["inputs"], json!(["Заявка клиента"]));
+    assert_eq!(
+        created["idef0Json"]["outputs"],
+        json!(["Согласованный договор"])
+    );
+    assert_eq!(
+        created["idef0Json"]["controls"],
+        json!(["Регламент продаж"])
+    );
+    assert_eq!(
+        created["idef0Json"]["mechanisms"],
+        json!(["CRM", "Менеджер"])
+    );
+
+    // 2. process.open возвращает тип и данные IDEF0
+    let opened =
+        ProcessHandlers::dispatch(&state, "process.open", json!({ "diagramId": diagram_id })).await;
+    assert_eq!(opened["type"], "idef0");
+    assert_eq!(opened["idef0Json"]["name"], "Обработать заявку");
+    assert_eq!(opened["elements"], json!([]));
+    assert_eq!(opened["flows"], json!([]));
+
+    // 3. Реестр процессов видит IDEF0-диаграмму с типом idef0
+    let registry = RegistryHandlers::list(&state).expect("list processes");
+    assert_eq!(registry["count"], 1);
+    let idef0_entry = process_by_id(&registry, &diagram_id);
+    assert_eq!(idef0_entry["type"], "idef0");
+    assert_eq!(idef0_entry["processId"], process_id.as_str());
+    assert_eq!(idef0_entry["name"], "Обработать заявку");
+
+    // 4. Обновление диаграммы IDEF0 (PUT /api/processes/:id/idef0)
+    let updated = Idef0Handlers::update_diagram(
+        &state,
+        &diagram_id,
+        json!({
+            "name": "Обработать заявку клиента",
+            "inputs": ["Заявка клиента", "История обращений"],
+            "outputs": ["Договор"],
+            "controls": ["Регламент"],
+            "mechanisms": ["CRM"]
+        }),
+    )
+    .expect("update idef0");
+    assert_eq!(updated["success"], true);
+    assert_eq!(updated["name"], "Обработать заявку клиента");
+    assert_eq!(
+        updated["idef0Json"]["inputs"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    let reopened =
+        ProcessHandlers::dispatch(&state, "process.open", json!({ "diagramId": diagram_id })).await;
+    assert_eq!(reopened["name"], "Обработать заявку клиента");
+    assert_eq!(
+        reopened["idef0Json"]["inputs"],
+        json!(["Заявка клиента", "История обращений"])
+    );
+
+    // 5. Переименование через реестр синхронизирует name в idef0_json
+    RegistryHandlers::rename(&state, &diagram_id, json!({ "name": "Новое имя A0" }))
+        .expect("rename idef0");
+    let after_rename =
+        ProcessHandlers::dispatch(&state, "process.open", json!({ "diagramId": diagram_id })).await;
+    assert_eq!(after_rename["name"], "Новое имя A0");
+    assert_eq!(after_rename["idef0Json"]["name"], "Новое имя A0");
+
+    // 6. Ошибки валидации
+    let bad_type = ProcessHandlers::dispatch(
+        &state,
+        "process.create",
+        json!({ "name": "Неизвестный", "type": "epc" }),
+    )
+    .await;
+    assert_eq!(bad_type["code"], -32602);
+
+    let bad_xml = ProcessHandlers::dispatch(
+        &state,
+        "process.create",
+        json!({ "name": "IDEF0 с XML", "type": "idef0", "bpmn_xml": "<x/>" }),
+    )
+    .await;
+    assert_eq!(bad_xml["code"], -32602);
+
+    let bad_icom = ProcessHandlers::dispatch(
+        &state,
+        "process.create",
+        json!({ "name": "IDEF0 с числом", "type": "idef0", "inputs": [42] }),
+    )
+    .await;
+    assert_eq!(bad_icom["code"], -32602);
+
+    let bpmn_id = create_process(&state, "BPMN-процесс").await;
+    let not_idef0 = Idef0Handlers::update_diagram(
+        &state,
+        &bpmn_id,
+        json!({ "name": "Нельзя", "inputs": [], "outputs": [], "controls": [], "mechanisms": [] }),
+    )
+    .expect_err("BPMN diagram must not be updated as IDEF0");
+    assert_eq!(not_idef0.status, StatusCode::BAD_REQUEST);
+
+    let missing =
+        Idef0Handlers::update_diagram(&state, "missing-diagram", json!({ "name": "Нет" }))
+            .expect_err("missing diagram");
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let bad_field =
+        Idef0Handlers::update_diagram(&state, &diagram_id, json!({ "inputs": "не массив" }))
+            .expect_err("inputs must be an array");
+    assert_eq!(bad_field.status, StatusCode::BAD_REQUEST);
+
+    // 7. Удаление IDEF0-диаграммы убирает и осиротевший проект
+    RegistryHandlers::delete(&state, &diagram_id).expect("delete idef0");
+    let after_delete = RegistryHandlers::list(&state).expect("list after delete");
+    assert_eq!(after_delete["count"], 1);
+    let stale_project = state
+        .db
+        .lock()
+        .expect("db lock")
+        .query_row(
+            "SELECT COUNT(*) FROM projects WHERE id = ?1",
+            rusqlite::params![process_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("count projects");
+    assert_eq!(stale_project, 0);
 }

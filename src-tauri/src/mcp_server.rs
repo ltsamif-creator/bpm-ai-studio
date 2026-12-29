@@ -47,12 +47,22 @@ fn mcp_tools() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "process.create",
-            description: "Создаёт новый пустой BPMN 2.0 процесс (диаграмму).",
+            description: "Создаёт новый процесс: BPMN 2.0 (по умолчанию) или IDEF0 (контекстная диаграмма A0 с ICOM).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "Название процесса" },
-                    "bpmn_xml": { "type": "string", "description": "Опциональный существующий BPMN 2.0 XML для импорта" }
+                    "type": {
+                        "type": "string",
+                        "enum": ["bpmn", "idef0"],
+                        "default": "bpmn",
+                        "description": "Тип диаграммы: BPMN 2.0 или IDEF0"
+                    },
+                    "bpmn_xml": { "type": "string", "description": "Опциональный существующий BPMN 2.0 XML для импорта (только для type = bpmn)" },
+                    "inputs": { "type": "array", "items": { "type": "string" }, "description": "IDEF0 (A0): входы (I)" },
+                    "outputs": { "type": "array", "items": { "type": "string" }, "description": "IDEF0 (A0): выходы (O)" },
+                    "controls": { "type": "array", "items": { "type": "string" }, "description": "IDEF0 (A0): управление (C)" },
+                    "mechanisms": { "type": "array", "items": { "type": "string" }, "description": "IDEF0 (A0): механизмы (M)" }
                 },
                 "required": []
             }),
